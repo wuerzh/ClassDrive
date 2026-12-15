@@ -1,17 +1,18 @@
 <template>
   <div
     v-if="open"
+    ref="dialogBackdropRef"
     class="copy-dialog-backdrop"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="share-create-dialog-title"
     @click.self="handleClose"
-    @keydown.esc.stop.prevent="handleClose"
   >
     <section class="copy-dialog" data-testid="share-create-dialog">
       <div class="copy-dialog__header">
         <div>
           <div class="copy-dialog__eyebrow">{{ dialogTitle }}</div>
-          <h3 class="copy-dialog__title">{{ entry?.name ?? '' }}</h3>
+          <h3 id="share-create-dialog-title" class="copy-dialog__title">{{ entry?.name ?? '' }}</h3>
         </div>
         <button class="button button--ghost" type="button" @click="handleClose">
           关闭
@@ -117,10 +118,12 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useFocusTrap } from "@/composables/useFocusTrap";
 import { useLibrarySharesStore } from "@/stores/library-shares";
 import { useSystemSettingsStore } from "@/stores/system-settings";
 import { useToastStore } from "@/stores/toast";
 import { ApiError, type FileItem, type LibraryShareMutationResult } from "@/api/client";
+import { copyTextToClipboard } from "@/utils/clipboard";
 
 const props = defineProps<{
   open: boolean;
@@ -142,6 +145,10 @@ const expiresPreset = ref("7");
 const customExpiresDate = ref("");
 const formError = ref("");
 const result = ref<LibraryShareMutationResult | null>(null);
+const dialogBackdropRef = ref<HTMLElement | null>(null);
+const openRef = computed(() => props.open);
+
+useFocusTrap(dialogBackdropRef, () => handleClose(), openRef);
 
 const dialogTitle = computed(() => (result.value ? "分享信息" : "创建分享"));
 const permissionLabel = computed(() => (permission.value === "view" ? "仅查看" : "允许下载"));
@@ -191,6 +198,9 @@ function computeExpiresAt(): string {
 }
 
 async function handleSubmit() {
+  if (loading.value) {
+    return;
+  }
   formError.value = "";
   if (!props.entry) {
     formError.value = "无效的分享对象";
@@ -219,7 +229,7 @@ async function handleSubmit() {
   }
 }
 
-function handleCopy() {
+async function handleCopy() {
   if (!result.value) return;
   let text = `分享链接：${shareUrl.value}`;
   if (result.value.accessCode) {
@@ -228,10 +238,8 @@ function handleCopy() {
   text += `\n权限：${permissionLabel.value}`;
   text += `\n有效期：${expiresLabel.value}`;
 
-  navigator.clipboard.writeText(text).then(
-    () => toastStore.push("success", "已复制分享信息"),
-    () => toastStore.push("error", "复制失败"),
-  );
+  const copied = await copyTextToClipboard(text);
+  toastStore.push(copied ? "success" : "error", copied ? "已复制分享信息" : "复制失败，请手动复制");
 }
 
 function handleClose() {

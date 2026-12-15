@@ -98,6 +98,7 @@
               <button
                 class="button button--primary student-submission-actions__primary"
                 type="button"
+                :disabled="submitting"
                 data-testid="student-submission-submit"
                 @click="openSubmissionDialog"
               >
@@ -303,16 +304,25 @@
       @previous="previewPreviousCurrentSubmission"
       @next="previewNextCurrentSubmission"
     />
-    <div v-if="assignment && submissionDialogOpen" class="copy-dialog-backdrop" @click.self="requestCloseSubmissionDialog">
+    <div
+      v-if="assignment && submissionDialogOpen"
+      ref="submissionDialogRef"
+      class="copy-dialog-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="student-submission-dialog-title"
+      @click.self="requestCloseSubmissionDialog"
+    >
       <section class="copy-dialog student-submission-dialog" data-testid="student-submission-dialog">
         <div class="copy-dialog__header">
           <div>
             <div class="copy-dialog__eyebrow">作业提交</div>
-            <h3 class="copy-dialog__title">{{ assignment.submission ? "添加到当前提交" : "提交作业" }}</h3>
+            <h3 id="student-submission-dialog-title" class="copy-dialog__title">{{ assignment.submission ? "添加到当前提交" : "提交作业" }}</h3>
           </div>
           <button
             class="button button--ghost"
             type="button"
+            :disabled="submitting"
             data-testid="student-submission-dialog-close"
             @click="requestCloseSubmissionDialog"
           >
@@ -410,14 +420,20 @@
         </div>
 
         <div class="copy-dialog__actions">
-          <button class="button" type="button" data-testid="student-submission-dialog-cancel" @click="requestCloseSubmissionDialog">
+          <button
+            class="button"
+            type="button"
+            :disabled="submitting"
+            data-testid="student-submission-dialog-cancel"
+            @click="requestCloseSubmissionDialog"
+          >
             取消
           </button>
           <button
             class="button button--primary"
             type="button"
             data-testid="student-submission-dialog-submit"
-            :disabled="!canConfirmSelectedFiles"
+            :disabled="!canConfirmSelectedFiles || submitting"
             @click="requestSubmitConfirmation"
           >
             {{ assignment.submission ? "确认添加" : "确认提交" }}
@@ -474,6 +490,7 @@ import FilePreviewDialog from "@/components/FilePreviewDialog.vue";
 import ResourceList from "@/components/ResourceList.vue";
 import SubmissionFileGrid from "@/components/SubmissionFileGrid.vue";
 import StatePanel from "@/components/StatePanel.vue";
+import { useFocusTrap } from "@/composables/useFocusTrap";
 import { formatStudentAssignmentDateTime } from "@/composables/useStudentAssignments";
 import { useStudentAssignmentDetail } from "@/composables/useStudentAssignmentDetail";
 import { getFilePreviewKind } from "@/utils/file-preview";
@@ -486,9 +503,12 @@ const selectedFiles = ref<UploadFileItem[]>([]);
 const fileInput = ref<HTMLInputElement | null>(null);
 const directoryInput = ref<HTMLInputElement | null>(null);
 const submissionDialogOpen = ref(false);
+const submissionDialogRef = ref<HTMLElement | null>(null);
 const submitConfirmOpen = ref(false);
 const discardSelectionConfirmOpen = ref(false);
 const pendingDeleteItem = ref<AssignmentAttachmentItem | null>(null);
+const submitting = ref(false);
+const deletingSubmissionFile = ref(false);
 const submissionFeedbackText = ref("");
 const currentPreviewItem = ref<AssignmentAttachmentItem | null>(null);
 const currentPreviewTextContent = ref("");
@@ -498,6 +518,9 @@ const currentPreviewErrorText = ref("");
 const currentPreviewTextCache = ref(new Map<number, string>());
 const studentSubmissionFileInputId = "student-submission-file-input";
 const studentSubmissionDirectoryInputId = "student-submission-directory-input";
+let currentPreviewRequestToken = 0;
+
+useFocusTrap(submissionDialogRef, () => requestCloseSubmissionDialog(), submissionDialogOpen);
 
 const submissionTypeExtensions = {
   mixed: [
@@ -718,6 +741,9 @@ function canDeleteCurrentSubmissionItem(_item: AssignmentAttachmentItem) {
 }
 
 function openSubmissionDialog() {
+  if (submitting.value) {
+    return;
+  }
   submissionDialogOpen.value = true;
   submitConfirmOpen.value = false;
   discardSelectionConfirmOpen.value = false;
@@ -753,6 +779,9 @@ function closeSubmissionDialog() {
 }
 
 function requestCloseSubmissionDialog() {
+  if (submitting.value) {
+    return;
+  }
   if (selectedFiles.value.length) {
     discardSelectionConfirmOpen.value = true;
     return;
@@ -766,7 +795,7 @@ function confirmDiscardSelection() {
 }
 
 function requestSubmitConfirmation() {
-  if (!canConfirmSelectedFiles.value) {
+  if (submitting.value || !canConfirmSelectedFiles.value) {
     return;
   }
   submitConfirmOpen.value = true;
@@ -816,6 +845,7 @@ function toPreviewItem(item: AssignmentAttachmentItem) {
 }
 
 function closeCurrentSubmissionPreview() {
+  currentPreviewRequestToken += 1;
   currentPreviewItem.value = null;
   currentPreviewTextContent.value = "";
   currentPreviewMarkdownContent.value = "";
@@ -827,6 +857,7 @@ async function openCurrentSubmissionPreview(item: AssignmentAttachmentItem | nul
   if (!item || item.kind !== "file") {
     return;
   }
+  const requestToken = ++currentPreviewRequestToken;
   const previewItem = toPreviewItem(item);
   const kind = getFilePreviewKind(previewItem);
   currentPreviewItem.value = previewItem;
@@ -855,15 +886,23 @@ async function openCurrentSubmissionPreview(item: AssignmentAttachmentItem | nul
     }
     const text = await response.text();
     currentPreviewTextCache.value.set(previewItem.id, text);
+    if (requestToken !== currentPreviewRequestToken || currentPreviewItem.value?.id !== previewItem.id) {
+      return;
+    }
     if (kind === "markdown") {
       currentPreviewMarkdownContent.value = renderMarkdownPreview(text);
     } else {
       currentPreviewTextContent.value = text;
     }
   } catch {
+    if (requestToken !== currentPreviewRequestToken || currentPreviewItem.value?.id !== previewItem.id) {
+      return;
+    }
     currentPreviewErrorText.value = uiCopy.previewLoadFailed;
   } finally {
-    currentPreviewLoading.value = false;
+    if (requestToken === currentPreviewRequestToken) {
+      currentPreviewLoading.value = false;
+    }
   }
 }
 
@@ -971,7 +1010,7 @@ function validateSelectedFiles(files: UploadFileItem[]) {
 }
 
 async function submitAssignment() {
-  if (!assignment.value) {
+  if (submitting.value || !assignment.value) {
     return;
   }
   if (!selectedFiles.value.length) {
@@ -984,7 +1023,12 @@ async function submitAssignment() {
     return;
   }
   const hadSubmission = Boolean(assignment.value.submission);
-  await submitAssignmentFiles(selectedFiles.value);
+  submitting.value = true;
+  try {
+    await submitAssignmentFiles(selectedFiles.value);
+  } finally {
+    submitting.value = false;
+  }
   if (!errorText.value) {
     submissionFeedbackText.value = hadSubmission ? "已添加，当前提交已更新。" : "已提交，当前提交已更新。";
     closeSubmissionDialog();
@@ -992,12 +1036,15 @@ async function submitAssignment() {
 }
 
 async function confirmSubmitAssignment() {
+  if (submitting.value) {
+    return;
+  }
   submitConfirmOpen.value = false;
   await submitAssignment();
 }
 
 function deleteCurrentSubmissionItem(item: AssignmentAttachmentItem) {
-  if (!canDeleteCurrentSubmissionItem(item)) {
+  if (deletingSubmissionFile.value || !canDeleteCurrentSubmissionItem(item)) {
     return;
   }
   pendingDeleteItem.value = item;
@@ -1005,14 +1052,19 @@ function deleteCurrentSubmissionItem(item: AssignmentAttachmentItem) {
 
 async function confirmDeleteCurrentSubmissionItem() {
   const item = pendingDeleteItem.value;
-  if (!item || !canDeleteCurrentSubmissionItem(item)) {
+  if (!item || deletingSubmissionFile.value || !canDeleteCurrentSubmissionItem(item)) {
     pendingDeleteItem.value = null;
     return;
   }
   pendingDeleteItem.value = null;
-  await deleteSubmissionFile(item.id);
-  if (!errorText.value) {
-    submissionFeedbackText.value = "已删除，当前提交已更新。";
+  deletingSubmissionFile.value = true;
+  try {
+    await deleteSubmissionFile(item.id);
+    if (!errorText.value) {
+      submissionFeedbackText.value = "已删除，当前提交已更新。";
+    }
+  } finally {
+    deletingSubmissionFile.value = false;
   }
 }
 

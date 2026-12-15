@@ -125,6 +125,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useSystemSettingsStore } from "@/stores/system-settings";
 import { useToastStore } from "@/stores/toast";
 import { formatAccessUrl } from "@/utils/access-url";
+import { copyTextToClipboard } from "@/utils/clipboard";
 import { teacherRoleLabel } from "@/utils/ui-copy";
 
 const authStore = useAuthStore();
@@ -146,44 +147,6 @@ const roleLabel = computed(() => teacherRoleLabel(authStore.user?.role));
 async function copyPortalUrl() {
   const copied = await copyTextToClipboard(portalUrl.value);
   toastStore.push(copied ? "success" : "error", copied ? "访问地址已复制" : "复制失败，请手动复制地址");
-}
-
-async function copyTextToClipboard(value: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-      return true;
-    }
-  } catch {
-    // Clipboard API can be blocked on non-secure IP origins; fall through to the selection fallback.
-  }
-  return copyTextWithSelectionFallback(value);
-}
-
-function copyTextWithSelectionFallback(value: string): boolean {
-  if (typeof document === "undefined" || typeof document.execCommand !== "function") {
-    return false;
-  }
-  const textarea = document.createElement("textarea");
-  textarea.value = value;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.top = "-9999px";
-  textarea.style.left = "-9999px";
-  textarea.style.width = "1px";
-  textarea.style.height = "1px";
-  textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  textarea.setSelectionRange(0, textarea.value.length);
-  try {
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  } finally {
-    textarea.remove();
-  }
 }
 
 onMounted(() => {

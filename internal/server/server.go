@@ -3,7 +3,9 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"embed"
@@ -175,6 +177,21 @@ type App struct {
 
 	shareAttemptsMu sync.Mutex
 	shareAttempts   map[string]*shareAttempt
+
+	sessionCacheMu      sync.RWMutex
+	teacherSessionCache map[string]cachedTeacherSession
+	studentSessionCache map[string]cachedStudentSession
+	sessionCachePruned  time.Time
+}
+
+type cachedTeacherSession struct {
+	teacher   teacherRecord
+	expiresAt time.Time
+}
+
+type cachedStudentSession struct {
+	student   studentRecord
+	expiresAt time.Time
 }
 
 type shareAttempt struct {
@@ -872,7 +889,7 @@ func New(config Config) (http.Handler, error) {
 	// 因此用 _pragma=busy_timeout(5000) 等写法；journal_mode 是文件级持久设置，
 	// 连接池每次新建连接都会执行 DSN 里的 pragma，改为在启动时单独设置一次，避免
 	// 并发建连时 journal_mode(WAL) 与进行中的事务冲突。
-	dsn := filepath.Join(dbDir, "classdrive.db") + "?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+	dsn := filepath.Join(dbDir, "classdrive.db") + "?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -884,8 +901,8 @@ func New(config Config) (http.Handler, error) {
 
 	// Configure connection pool for better concurrency handling
 	db.SetMaxOpenConns(25)                  // Maximum number of open connections to the database
-	db.SetMaxIdleConns(5)                   // Maximum number of idle connections in the pool
-	db.SetConnMaxLifetime(5 * time.Minute)  // Maximum amount of time a connection may be reused
+	db.SetMaxIdleConns(25)                  // Keep connections warm to avoid repeated connection setup
+	db.SetConnMaxLifetime(10 * time.Minute) // Maximum amount of time a connection may be reused
 
 	app := &App{
 		db:                      db,
@@ -894,6 +911,8 @@ func New(config Config) (http.Handler, error) {
 		storageRoot:             storageRoot,
 		prepareServerPortChange: config.PrepareServerPortChange,
 		shareAttempts:           make(map[string]*shareAttempt),
+		teacherSessionCache:     make(map[string]cachedTeacherSession),
+		studentSessionCache:     make(map[string]cachedStudentSession),
 	}
 
 	if err := app.initialize(config.Seed); err != nil {
@@ -909,10 +928,170 @@ func (app *App) SetServerPortChangeHandler(handler func(port string) (PreparedSe
 }
 
 func (app *App) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	header := writer.Header()
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("X-Frame-Options", "SAMEORIGIN")
+	header.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	if !app.allowRequestOrigin(writer, request) {
 		return
 	}
-	app.mux.ServeHTTP(writer, request)
+	if request.Method == http.MethodHead || request.Header.Get("Range") != "" || !clientAcceptsGzip(request) {
+		app.mux.ServeHTTP(writer, request)
+		return
+	}
+	compressed := newGzipResponseWriter(writer, request)
+	app.mux.ServeHTTP(compressed, request)
+	compressed.finish()
+}
+
+func clientAcceptsGzip(request *http.Request) bool {
+	for _, part := range strings.Split(request.Header.Get("Accept-Encoding"), ",") {
+		parts := strings.Split(part, ";")
+		if !strings.EqualFold(strings.TrimSpace(parts[0]), "gzip") {
+			continue
+		}
+		accepted := true
+		for _, parameter := range parts[1:] {
+			keyValue := strings.SplitN(strings.TrimSpace(parameter), "=", 2)
+			if len(keyValue) != 2 || !strings.EqualFold(strings.TrimSpace(keyValue[0]), "q") {
+				continue
+			}
+			if quality, err := strconv.ParseFloat(strings.TrimSpace(keyValue[1]), 64); err == nil && quality <= 0 {
+				accepted = false
+			}
+		}
+		if accepted {
+			return true
+		}
+	}
+	return false
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		writer, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return writer
+	},
+}
+
+// gzipResponseWriter delays sending the response status until the first write so
+// it can decide whether the response body is text-like and worth compressing.
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	request     *http.Request
+	status      int
+	wroteHeader bool
+	headerSent  bool
+	decided     bool
+	useGzip     bool
+	gzipWriter  *gzip.Writer
+}
+
+func newGzipResponseWriter(writer http.ResponseWriter, request *http.Request) *gzipResponseWriter {
+	return &gzipResponseWriter{ResponseWriter: writer, request: request}
+}
+
+func (writer *gzipResponseWriter) WriteHeader(statusCode int) {
+	if writer.wroteHeader {
+		return
+	}
+	writer.status = statusCode
+	writer.wroteHeader = true
+}
+
+func (writer *gzipResponseWriter) Write(payload []byte) (int, error) {
+	if !writer.wroteHeader {
+		writer.status = http.StatusOK
+		writer.wroteHeader = true
+	}
+	writer.decide(payload)
+	if writer.useGzip {
+		return writer.gzipWriter.Write(payload)
+	}
+	return writer.ResponseWriter.Write(payload)
+}
+
+func (writer *gzipResponseWriter) Flush() {
+	writer.decide(nil)
+	if writer.useGzip {
+		_ = writer.gzipWriter.Flush()
+	}
+	if flusher, ok := writer.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (writer *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return writer.ResponseWriter
+}
+
+func (writer *gzipResponseWriter) decide(payload []byte) {
+	if writer.decided {
+		return
+	}
+	writer.decided = true
+	status := writer.status
+	if status == 0 {
+		status = http.StatusOK
+		writer.status = status
+	}
+	if status < http.StatusOK || status == http.StatusNoContent || status == http.StatusNotModified || status == http.StatusPartialContent {
+		writer.sendHeader()
+		return
+	}
+	header := writer.ResponseWriter.Header()
+	compressible := header.Get("Content-Encoding") == "" && isCompressibleContentType(header.Get("Content-Type"), payload)
+	if compressible {
+		header.Add("Vary", "Accept-Encoding")
+		header.Set("Content-Encoding", "gzip")
+		header.Del("Content-Length")
+		writer.useGzip = true
+		writer.gzipWriter = gzipWriterPool.Get().(*gzip.Writer)
+		writer.gzipWriter.Reset(writer.ResponseWriter)
+	}
+	writer.sendHeader()
+}
+
+func (writer *gzipResponseWriter) sendHeader() {
+	if writer.headerSent {
+		return
+	}
+	writer.headerSent = true
+	status := writer.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	writer.ResponseWriter.WriteHeader(status)
+}
+
+func (writer *gzipResponseWriter) finish() {
+	if !writer.wroteHeader {
+		writer.status = http.StatusOK
+		writer.wroteHeader = true
+	}
+	writer.decide(nil)
+	if writer.gzipWriter != nil {
+		_ = writer.gzipWriter.Close()
+		gzipWriterPool.Put(writer.gzipWriter)
+		writer.gzipWriter = nil
+	}
+	writer.sendHeader()
+}
+
+func isCompressibleContentType(rawContentType string, payload []byte) bool {
+	contentType := strings.ToLower(strings.TrimSpace(strings.Split(rawContentType, ";")[0]))
+	if contentType == "" && len(payload) > 0 {
+		contentType = strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(payload), ";")[0]))
+	}
+	if strings.HasPrefix(contentType, "text/") {
+		return true
+	}
+	switch contentType {
+	case "application/json", "application/javascript", "application/xml", "application/xhtml+xml",
+		"application/rss+xml", "application/atom+xml", "image/svg+xml", "application/x-javascript":
+		return true
+	}
+	return false
 }
 
 func (app *App) Close() error {
@@ -3374,33 +3553,74 @@ func (app *App) writeDirectoryEntryArchive(archive *zip.Writer, createdDirs map[
 	return nil
 }
 
+var (
+	frontendDistOnce     sync.Once
+	frontendDistFS       fs.FS
+	frontendDistErr      error
+	frontendFileServer   http.Handler
+	frontendIndexOnce    sync.Once
+	frontendIndexData    []byte
+	frontendIndexETag    string
+	frontendIndexReadErr error
+)
+
+func loadFrontendDist() (fs.FS, error) {
+	frontendDistOnce.Do(func() {
+		frontendDistFS, frontendDistErr = fs.Sub(frontendAssets, "dist")
+		if frontendDistErr == nil {
+			frontendFileServer = http.FileServer(http.FS(frontendDistFS))
+		}
+	})
+	return frontendDistFS, frontendDistErr
+}
+
+func loadFrontendIndex(sub fs.FS) ([]byte, string, error) {
+	frontendIndexOnce.Do(func() {
+		frontendIndexData, frontendIndexReadErr = fs.ReadFile(sub, "index.html")
+		if frontendIndexReadErr == nil {
+			sum := sha256.Sum256(frontendIndexData)
+			frontendIndexETag = `"` + hex.EncodeToString(sum[:12]) + `"`
+		}
+	})
+	return frontendIndexData, frontendIndexETag, frontendIndexReadErr
+}
+
 func (app *App) handleFrontend(writer http.ResponseWriter, request *http.Request) {
-	sub, err := fs.Sub(frontendAssets, "dist")
+	sub, err := loadFrontendDist()
 	if err != nil {
 		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(writer, "<!doctype html><html><body><h1>ClassDrive frontend not built</h1></body></html>")
 		return
 	}
 
-	if request.URL.Path != "/" && request.URL.Path != "/login" && !strings.HasPrefix(request.URL.Path, "/student") && !strings.HasPrefix(request.URL.Path, "/files") && !strings.HasPrefix(request.URL.Path, "/classes") && !strings.HasPrefix(request.URL.Path, "/assignments") && !strings.HasPrefix(request.URL.Path, "/students") && !strings.HasPrefix(request.URL.Path, "/settings") {
+	if request.URL.Path != "/" && request.URL.Path != "/login" && !strings.HasPrefix(request.URL.Path, "/student") && !strings.HasPrefix(request.URL.Path, "/share") && !strings.HasPrefix(request.URL.Path, "/files") && !strings.HasPrefix(request.URL.Path, "/classes") && !strings.HasPrefix(request.URL.Path, "/assignments") && !strings.HasPrefix(request.URL.Path, "/students") && !strings.HasPrefix(request.URL.Path, "/settings") {
 		trimmed := strings.TrimPrefix(request.URL.Path, "/")
 		if file, openErr := sub.Open(trimmed); openErr == nil {
 			_ = file.Close()
-			http.FileServer(http.FS(sub)).ServeHTTP(writer, request)
+			if strings.HasPrefix(request.URL.Path, "/assets/") {
+				writer.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				writer.Header().Set("Cache-Control", "public, max-age=86400")
+			}
+			frontendFileServer.ServeHTTP(writer, request)
 			return
 		}
 		http.NotFound(writer, request)
 		return
 	}
 
-	index, readErr := fs.ReadFile(sub, "index.html")
+	index, etag, readErr := loadFrontendIndex(sub)
 	if readErr != nil {
 		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(writer, "<!doctype html><html><body><h1>ClassDrive frontend not built</h1></body></html>")
 		return
 	}
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = writer.Write(index)
+	writer.Header().Set("Cache-Control", "no-cache")
+	if etag != "" {
+		writer.Header().Set("ETag", etag)
+	}
+	http.ServeContent(writer, request, "index.html", time.Time{}, bytes.NewReader(index))
 }
 
 type teacherRecord struct {
@@ -5455,8 +5675,12 @@ create table if not exists library_share_sessions (
 );
 
 create unique index if not exists idx_file_entries_scope_path on file_entries (space, ifnull(class_id, 0), item_path);
+create index if not exists idx_file_entries_parent on file_entries (space, ifnull(class_id, 0), parent_path, kind desc, name asc);
 create index if not exists idx_assignments_class_created on assignments (class_id, created_at desc, id desc);
 create unique index if not exists idx_assignment_submissions_assignment_student on assignment_submissions (assignment_id, student_id);
+create index if not exists idx_students_class on students (class_id, id);
+create index if not exists idx_sessions_teacher on sessions (teacher_id);
+create index if not exists idx_student_sessions_student on student_sessions (student_id);
 create index if not exists idx_login_logs_occurred on login_logs (occurred_at desc, id desc);
 create index if not exists idx_operation_logs_occurred on operation_logs (occurred_at desc, id desc);
 create index if not exists idx_library_shares_token on library_shares (token);
@@ -6035,6 +6259,7 @@ func (app *App) updateTeacherProfile(current teacherRecord, payload updateTeache
 			return nil, teacherProfilePreferences{}, err
 		}
 	}
+	app.invalidateTeacherSessionCache(current.ID)
 	return &updated, preferences, nil
 }
 
@@ -6062,6 +6287,9 @@ func (app *App) updateTeacherPassword(teacherID int64, payload updateTeacherPass
 		return err
 	}
 	_, err = app.db.Exec(`update teachers set password_hash = ? where id = ?`, passwordHash, teacherID)
+	if err == nil {
+		app.invalidateTeacherSessionCache(teacherID)
+	}
 	return err
 }
 
@@ -6293,6 +6521,7 @@ func (app *App) updateTeacherUser(teacherID int64, payload updateTeacherUserRequ
 	if err != nil {
 		return nil, err
 	}
+	app.invalidateTeacherSessionCache(teacherID)
 	return app.findTeacherByID(teacherID)
 }
 
@@ -6356,6 +6585,7 @@ func (app *App) updateClass(classID int64, name string) (*classSummary, error) {
 		}
 		return nil, err
 	}
+	app.clearStudentSessionCache()
 
 	summary := buildClassSummary(classID, cleanName, joinCode, registrationEnabled, registrationExpiresAt, examLockEnabled)
 	return &summary, nil
@@ -7093,7 +7323,6 @@ func (app *App) buildTeacherSubmissionFileSummary(assignmentID, classID int64, e
 	if entry.Kind == "dir" {
 		summary.ArchiveURL = summary.DownloadURL
 	}
-	app.applyFolderStats(&summary, entry)
 	return summary
 }
 
@@ -7106,26 +7335,99 @@ func sortSubmissionFileEntries(entries []fileEntry) {
 	})
 }
 
-func (app *App) buildTeacherSubmissionFileTree(assignmentID, classID int64, entry fileEntry) (fileSummary, error) {
+// submissionTreeLoader keeps all submission entries for a set of submissions
+// in memory, avoiding recursive per-folder queries and per-folder aggregate
+// queries while building the review file tree.
+type submissionTreeLoader struct {
+	childrenByParent map[string][]fileEntry
+}
+
+func (loader *submissionTreeLoader) children(parentPath string) []fileEntry {
+	if loader == nil {
+		return nil
+	}
+	children := append([]fileEntry(nil), loader.childrenByParent[parentPath]...)
+	sortSubmissionFileEntries(children)
+	return children
+}
+
+func (app *App) loadSubmissionTreeLoaders(classID int64, submissionIDs []int64) (map[int64]*submissionTreeLoader, error) {
+	loaders := make(map[int64]*submissionTreeLoader, len(submissionIDs))
+	if len(submissionIDs) == 0 {
+		return loaders, nil
+	}
+	clauses := make([]string, 0, len(submissionIDs))
+	args := make([]any, 0, 1+len(submissionIDs)*2)
+	args = append(args, classID)
+	for _, submissionID := range submissionIDs {
+		if _, exists := loaders[submissionID]; exists {
+			continue
+		}
+		loaders[submissionID] = &submissionTreeLoader{childrenByParent: make(map[string][]fileEntry)}
+		lowerBound, upperBound := itemPathDescendantRange(assignmentSubmissionParentPath(submissionID))
+		clauses = append(clauses, `(item_path >= ? and item_path < ?)`)
+		args = append(args, lowerBound, upperBound)
+	}
+	query := `
+select id, space, class_id, parent_path, item_path, name, kind, mime_type, size, disk_path, created_at, updated_at
+from file_entries
+where space = 'submission' and ifnull(class_id, 0) = ? and (` + strings.Join(clauses, " or ") + `)`
+	rows, err := app.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var entry fileEntry
+		if err := rows.Scan(&entry.ID, &entry.Space, &entry.ClassID, &entry.ParentPath, &entry.ItemPath, &entry.Name, &entry.Kind, &entry.MimeType, &entry.Size, &entry.DiskPath, &entry.CreatedAt, &entry.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if entry.Kind != "file" && entry.Kind != "dir" {
+			continue
+		}
+		submissionID, ok := submissionIDFromEntryPath(&entry)
+		if !ok {
+			continue
+		}
+		loader, exists := loaders[submissionID]
+		if !exists {
+			continue
+		}
+		loader.childrenByParent[entry.ParentPath] = append(loader.childrenByParent[entry.ParentPath], entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return loaders, nil
+}
+
+func (app *App) buildTeacherSubmissionFileTree(assignmentID, classID int64, entry fileEntry, loader *submissionTreeLoader) (fileSummary, error) {
 	summary := app.buildTeacherSubmissionFileSummary(assignmentID, classID, entry)
 	if entry.Kind != "dir" {
 		return summary, nil
 	}
-	children, err := app.listFileEntries("submission", optionalInt64(classID), entry.ItemPath)
-	if err != nil {
-		return fileSummary{}, err
-	}
-	sortSubmissionFileEntries(children)
-	for _, child := range children {
-		if child.Kind != "file" && child.Kind != "dir" {
-			continue
-		}
-		childSummary, childErr := app.buildTeacherSubmissionFileTree(assignmentID, classID, child)
+	fileCount := 0
+	folderCount := 0
+	var totalSize int64
+	for _, child := range loader.children(entry.ItemPath) {
+		childSummary, childErr := app.buildTeacherSubmissionFileTree(assignmentID, classID, child, loader)
 		if childErr != nil {
 			return fileSummary{}, childErr
 		}
 		summary.Children = append(summary.Children, childSummary)
+		if child.Kind == "file" {
+			fileCount++
+			totalSize += child.Size
+			continue
+		}
+		folderCount++
+		fileCount += childSummary.FileCount
+		folderCount += childSummary.FolderCount
+		totalSize += childSummary.Size
 	}
+	summary.FileCount = fileCount
+	summary.FolderCount = folderCount
+	summary.Size = totalSize
 	return summary, nil
 }
 
@@ -7136,16 +7438,18 @@ func (app *App) applyFolderStats(summary *fileSummary, entry fileEntry) {
 	var fileCount int
 	var folderCount int
 	var totalSize int64
+	lowerBound, upperBound := itemPathDescendantRange(entry.ItemPath)
 	err := app.db.QueryRow(`
 select
   coalesce(sum(case when kind = 'file' then 1 else 0 end), 0),
   coalesce(sum(case when kind = 'dir' then 1 else 0 end), 0),
   coalesce(sum(case when kind = 'file' then size else 0 end), 0)
 from file_entries
-where space = ? and ifnull(class_id, 0) = ? and item_path like ?`,
+where space = ? and ifnull(class_id, 0) = ? and item_path >= ? and item_path < ?`,
 		entry.Space,
 		classIDKey(entry.ClassID),
-		entry.ItemPath+"/%",
+		lowerBound,
+		upperBound,
 	).Scan(&fileCount, &folderCount, &totalSize)
 	if err != nil {
 		return
@@ -7177,7 +7481,8 @@ left join file_entries child
   on child.space = parent.space
   and ifnull(child.class_id, 0) = ifnull(parent.class_id, 0)
   and child.kind = 'file'
-  and child.item_path like parent.item_path || '/%'
+  and child.item_path >= parent.item_path || '/'
+  and child.item_path < parent.item_path || '0'
 where parent.id in (`+placeholders+`)
 group by parent.id`,
 		directoryIDs...,
@@ -7371,15 +7676,27 @@ join students st on st.id = s.student_id
 		if item.ReviewStatus == "" {
 			item.ReviewStatus = assignmentSubmissionReviewPending
 		}
-		files, err := app.listTeacherSubmissionFiles(assignmentID, item.ID, classID)
-		if err != nil {
-			return nil, paginationPayload{}, err
-		}
-		item.Items = files
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, paginationPayload{}, err
+	}
+	_ = rows.Close()
+
+	submissionIDs := make([]int64, 0, len(items))
+	for _, item := range items {
+		submissionIDs = append(submissionIDs, item.ID)
+	}
+	loaders, err := app.loadSubmissionTreeLoaders(classID, submissionIDs)
+	if err != nil {
+		return nil, paginationPayload{}, err
+	}
+	for index := range items {
+		files, listErr := app.listTeacherSubmissionFilesWithLoader(assignmentID, classID, items[index].ID, loaders[items[index].ID])
+		if listErr != nil {
+			return nil, paginationPayload{}, listErr
+		}
+		items[index].Items = files
 	}
 	return items, buildTeacherListPagination(total, query, len(items)), nil
 }
@@ -7590,60 +7907,27 @@ func (app *App) buildAssignmentSubmissionsArchive(classID int64, assignmentIDs [
 		return nil, "", err
 	}
 
-	manifestRows := make([]assignmentSubmissionArchiveManifestRow, 0)
-	submittedStudents := make(map[int64]map[int64]struct{}, len(assignments))
+	type archiveSubmissionRow struct {
+		submissionID   int64
+		assignmentID   int64
+		studentID      int64
+		studentNo      string
+		displayName    string
+		submittedAt    string
+		reviewStatus   string
+		teacherComment string
+	}
+	submissionRows := make([]archiveSubmissionRow, 0)
+	submissionIDs := make([]int64, 0)
 	for rows.Next() {
-		var submissionID int64
-		var assignmentID int64
-		var studentID int64
-		var studentNo string
-		var displayName string
-		var submittedAt string
-		var reviewStatus string
-		var teacherComment string
-		if err := rows.Scan(&submissionID, &assignmentID, &studentID, &studentNo, &displayName, &submittedAt, &reviewStatus, &teacherComment); err != nil {
+		var row archiveSubmissionRow
+		if err := rows.Scan(&row.submissionID, &row.assignmentID, &row.studentID, &row.studentNo, &row.displayName, &row.submittedAt, &row.reviewStatus, &row.teacherComment); err != nil {
 			_ = archive.Close()
+			_ = rows.Close()
 			return nil, "", err
 		}
-		if _, exists := submittedStudents[assignmentID]; !exists {
-			submittedStudents[assignmentID] = make(map[int64]struct{})
-		}
-		submittedStudents[assignmentID][studentID] = struct{}{}
-		assignmentFolder, exists := assignmentFolders[assignmentID]
-		if !exists {
-			continue
-		}
-		studentFolder := safeArchiveSegment(studentNo+"-"+displayName, "未命名学生")
-		studentRoot := path.Join(assignmentFolder, studentFolder)
-		if err := ensureZipDirectory(archive, createdDirs, studentRoot); err != nil {
-			_ = archive.Close()
-			return nil, "", err
-		}
-		files, err := app.listSubmissionArchiveFiles(submissionID, classID)
-		if err != nil {
-			_ = archive.Close()
-			return nil, "", err
-		}
-		fileCount := len(files)
-		for _, file := range files {
-			relativePath := strings.TrimPrefix(file.ItemPath, assignmentSubmissionParentPath(submissionID)+"/")
-			relativePath = trimDuplicateStudentFolder(relativePath, studentFolder)
-			archivePath := path.Join(studentRoot, relativePath)
-			if err := app.writeArchiveFile(archive, file, archivePath); err != nil {
-				_ = archive.Close()
-				return nil, "", err
-			}
-			manifestRows = append(manifestRows, assignmentSubmissionArchiveManifestRow{
-				AssignmentTitle: assignmentFolder,
-				StudentNo:       studentNo,
-				DisplayName:     displayName,
-				SubmittedAt:     submittedAt,
-				FileCount:       fileCount,
-				FilePath:        relativePath,
-				ReviewStatus:    reviewStatus,
-				TeacherComment:  teacherComment,
-			})
-		}
+		submissionRows = append(submissionRows, row)
+		submissionIDs = append(submissionIDs, row.submissionID)
 	}
 	if err := rows.Err(); err != nil {
 		_ = archive.Close()
@@ -7653,6 +7937,52 @@ func (app *App) buildAssignmentSubmissionsArchive(classID int64, assignmentIDs [
 	if err := rows.Close(); err != nil {
 		_ = archive.Close()
 		return nil, "", err
+	}
+
+	submissionFiles, err := app.loadSubmissionArchiveFiles(classID, submissionIDs)
+	if err != nil {
+		_ = archive.Close()
+		return nil, "", err
+	}
+
+	manifestRows := make([]assignmentSubmissionArchiveManifestRow, 0)
+	submittedStudents := make(map[int64]map[int64]struct{}, len(assignments))
+	for _, row := range submissionRows {
+		if _, exists := submittedStudents[row.assignmentID]; !exists {
+			submittedStudents[row.assignmentID] = make(map[int64]struct{})
+		}
+		submittedStudents[row.assignmentID][row.studentID] = struct{}{}
+		assignmentFolder, exists := assignmentFolders[row.assignmentID]
+		if !exists {
+			continue
+		}
+		studentFolder := safeArchiveSegment(row.studentNo+"-"+row.displayName, "未命名学生")
+		studentRoot := path.Join(assignmentFolder, studentFolder)
+		if err := ensureZipDirectory(archive, createdDirs, studentRoot); err != nil {
+			_ = archive.Close()
+			return nil, "", err
+		}
+		files := submissionFiles[row.submissionID]
+		fileCount := len(files)
+		for _, file := range files {
+			relativePath := strings.TrimPrefix(file.ItemPath, assignmentSubmissionParentPath(row.submissionID)+"/")
+			relativePath = trimDuplicateStudentFolder(relativePath, studentFolder)
+			archivePath := path.Join(studentRoot, relativePath)
+			if err := app.writeArchiveFile(archive, file, archivePath); err != nil {
+				_ = archive.Close()
+				return nil, "", err
+			}
+			manifestRows = append(manifestRows, assignmentSubmissionArchiveManifestRow{
+				AssignmentTitle: assignmentFolder,
+				StudentNo:       row.studentNo,
+				DisplayName:     row.displayName,
+				SubmittedAt:     row.submittedAt,
+				FileCount:       fileCount,
+				FilePath:        relativePath,
+				ReviewStatus:    row.reviewStatus,
+				TeacherComment:  row.teacherComment,
+			})
+		}
 	}
 	if err := writeAssignmentSubmissionArchiveManifest(archive, manifestRows); err != nil {
 		_ = archive.Close()
@@ -7867,33 +8197,54 @@ func assignmentSubmissionReviewStatusCSVLabel(status string) string {
 	}
 }
 
-func (app *App) listSubmissionArchiveFiles(submissionID, classID int64) ([]fileEntry, error) {
-	parentPath := assignmentSubmissionParentPath(submissionID)
+func (app *App) loadSubmissionArchiveFiles(classID int64, submissionIDs []int64) (map[int64][]fileEntry, error) {
+	filesBySubmission := make(map[int64][]fileEntry, len(submissionIDs))
+	if len(submissionIDs) == 0 {
+		return filesBySubmission, nil
+	}
+	seen := make(map[int64]struct{}, len(submissionIDs))
+	clauses := make([]string, 0, len(submissionIDs))
+	args := make([]any, 0, 1+len(submissionIDs)*2)
+	args = append(args, classID)
+	for _, submissionID := range submissionIDs {
+		if _, exists := seen[submissionID]; exists {
+			continue
+		}
+		seen[submissionID] = struct{}{}
+		lowerBound, upperBound := itemPathDescendantRange(assignmentSubmissionParentPath(submissionID))
+		clauses = append(clauses, `(item_path >= ? and item_path < ?)`)
+		args = append(args, lowerBound, upperBound)
+	}
 	rows, err := app.db.Query(`
 select id, space, class_id, parent_path, item_path, name, kind, mime_type, size, disk_path, created_at, updated_at
 from file_entries
 where space = 'submission'
   and class_id = ?
   and kind = 'file'
-  and item_path like ?
-order by item_path asc`,
-		classID,
-		parentPath+"/%",
-	)
+  and (`+strings.Join(clauses, " or ")+`)
+order by item_path asc`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	items := make([]fileEntry, 0)
 	for rows.Next() {
 		var item fileEntry
 		if err := rows.Scan(&item.ID, &item.Space, &item.ClassID, &item.ParentPath, &item.ItemPath, &item.Name, &item.Kind, &item.MimeType, &item.Size, &item.DiskPath, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
-		items = append(items, item)
+		submissionID, ok := submissionIDFromEntryPath(&item)
+		if !ok {
+			continue
+		}
+		if _, tracked := seen[submissionID]; !tracked {
+			continue
+		}
+		filesBySubmission[submissionID] = append(filesBySubmission[submissionID], item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return filesBySubmission, nil
 }
 
 func safeArchiveSegment(raw, fallback string) string {
@@ -7984,17 +8335,21 @@ func (app *App) writeArchiveFile(archive *zip.Writer, entry fileEntry, archivePa
 }
 
 func (app *App) listTeacherSubmissionFiles(assignmentID, submissionID, classID int64) ([]fileSummary, error) {
-	entries, err := app.listFileEntries("submission", optionalInt64(classID), assignmentSubmissionParentPath(submissionID))
+	loaders, err := app.loadSubmissionTreeLoaders(classID, []int64{submissionID})
 	if err != nil {
 		return nil, err
 	}
-	sortSubmissionFileEntries(entries)
+	return app.listTeacherSubmissionFilesWithLoader(assignmentID, classID, submissionID, loaders[submissionID])
+}
+
+func (app *App) listTeacherSubmissionFilesWithLoader(assignmentID, classID, submissionID int64, loader *submissionTreeLoader) ([]fileSummary, error) {
+	entries := loader.children(assignmentSubmissionParentPath(submissionID))
 	items := make([]fileSummary, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Kind != "file" && entry.Kind != "dir" {
 			continue
 		}
-		item, buildErr := app.buildTeacherSubmissionFileTree(assignmentID, classID, entry)
+		item, buildErr := app.buildTeacherSubmissionFileTree(assignmentID, classID, entry, loader)
 		if buildErr != nil {
 			return nil, buildErr
 		}
@@ -8586,6 +8941,7 @@ func (app *App) changeStudentPassword(student studentRecord, payload studentPass
 	}
 	student.PasswordHash = passwordHash
 	student.MustChangePassword = false
+	app.invalidateStudentSessionCache(student.ID)
 	return &student, nil
 }
 
@@ -8653,6 +9009,7 @@ func (app *App) updateStudent(studentID int64, payload updateStudentRequest) (*s
 		}
 		return nil, err
 	}
+	app.invalidateStudentSessionCache(studentID)
 	return &studentResult{
 		ID:          studentID,
 		ClassID:     current.ClassID,
@@ -8666,6 +9023,9 @@ func (app *App) deleteStudent(studentID int64) error {
 		return err
 	}
 	_, err := app.db.Exec(`delete from students where id = ?`, studentID)
+	if err == nil {
+		app.invalidateStudentSessionCache(studentID)
+	}
 	return err
 }
 
@@ -9233,15 +9593,17 @@ func (app *App) listSubmissionFiles(assignmentID, submissionID, classID int64) (
 func (app *App) countSubmissionFiles(submissionID, classID int64) (int, error) {
 	parentPath := assignmentSubmissionParentPath(submissionID)
 	var count int
+	lowerBound, upperBound := itemPathDescendantRange(parentPath)
 	if err := app.db.QueryRow(`
 select count(*)
 from file_entries
 where space = 'submission'
   and class_id = ?
   and kind = 'file'
-  and item_path like ?`,
+  and item_path >= ? and item_path < ?`,
 		classID,
-		parentPath+"/%",
+		lowerBound,
+		upperBound,
 	).Scan(&count); err != nil {
 		return 0, err
 	}
@@ -9443,6 +9805,7 @@ func (app *App) deleteSessionsForTeacher(teacherID int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	app.invalidateTeacherSessionCache(teacherID)
 	count, err := result.RowsAffected()
 	if err != nil {
 		return 0, err
@@ -9455,6 +9818,7 @@ func (app *App) deleteSessionsForStudent(studentID int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	app.invalidateStudentSessionCache(studentID)
 	count, err := result.RowsAffected()
 	if err != nil {
 		return 0, err
@@ -9464,44 +9828,150 @@ func (app *App) deleteSessionsForStudent(studentID int64) (int64, error) {
 
 func (app *App) deleteSession(token string) error {
 	_, err := app.db.Exec(`delete from sessions where token = ?`, token)
+	if err == nil {
+		app.sessionCacheMu.Lock()
+		delete(app.teacherSessionCache, token)
+		app.sessionCacheMu.Unlock()
+	}
 	return err
 }
 
 func (app *App) deleteStudentSession(token string) error {
 	_, err := app.db.Exec(`delete from student_sessions where token = ?`, token)
+	if err == nil {
+		app.sessionCacheMu.Lock()
+		delete(app.studentSessionCache, token)
+		app.sessionCacheMu.Unlock()
+	}
 	return err
 }
 
+const sessionCachePruneInterval = 5 * time.Minute
+
+func (app *App) pruneSessionCachesLocked(now time.Time) {
+	if now.Sub(app.sessionCachePruned) < sessionCachePruneInterval {
+		return
+	}
+	app.sessionCachePruned = now
+	for token, cached := range app.teacherSessionCache {
+		if !now.Before(cached.expiresAt) {
+			delete(app.teacherSessionCache, token)
+		}
+	}
+	for token, cached := range app.studentSessionCache {
+		if !now.Before(cached.expiresAt) {
+			delete(app.studentSessionCache, token)
+		}
+	}
+}
+
+func (app *App) invalidateTeacherSessionCache(teacherID int64) {
+	app.sessionCacheMu.Lock()
+	for token, cached := range app.teacherSessionCache {
+		if cached.teacher.ID == teacherID {
+			delete(app.teacherSessionCache, token)
+		}
+	}
+	app.sessionCacheMu.Unlock()
+}
+
+func (app *App) invalidateStudentSessionCache(studentID int64) {
+	app.sessionCacheMu.Lock()
+	for token, cached := range app.studentSessionCache {
+		if cached.student.ID == studentID {
+			delete(app.studentSessionCache, token)
+		}
+	}
+	app.sessionCacheMu.Unlock()
+}
+
+func (app *App) clearStudentSessionCache() {
+	app.sessionCacheMu.Lock()
+	clear(app.studentSessionCache)
+	app.sessionCacheMu.Unlock()
+}
+
+func (app *App) cachedTeacherSession(token string) *teacherRecord {
+	app.sessionCacheMu.RLock()
+	cached, ok := app.teacherSessionCache[token]
+	app.sessionCacheMu.RUnlock()
+	if !ok || !time.Now().UTC().Before(cached.expiresAt) {
+		return nil
+	}
+	teacher := cached.teacher
+	return &teacher
+}
+
+func (app *App) cachedStudentSession(token string) *studentRecord {
+	app.sessionCacheMu.RLock()
+	cached, ok := app.studentSessionCache[token]
+	app.sessionCacheMu.RUnlock()
+	if !ok || !time.Now().UTC().Before(cached.expiresAt) {
+		return nil
+	}
+	student := cached.student
+	return &student
+}
+
+func (app *App) storeTeacherSession(token string, teacher teacherRecord, expiresAt time.Time) {
+	now := time.Now().UTC()
+	app.sessionCacheMu.Lock()
+	app.pruneSessionCachesLocked(now)
+	app.teacherSessionCache[token] = cachedTeacherSession{teacher: teacher, expiresAt: expiresAt}
+	app.sessionCacheMu.Unlock()
+}
+
+func (app *App) storeStudentSession(token string, student studentRecord, expiresAt time.Time) {
+	now := time.Now().UTC()
+	app.sessionCacheMu.Lock()
+	app.pruneSessionCachesLocked(now)
+	app.studentSessionCache[token] = cachedStudentSession{student: student, expiresAt: expiresAt}
+	app.sessionCacheMu.Unlock()
+}
+
 func (app *App) findTeacherBySession(token string) (*teacherRecord, error) {
+	if teacher := app.cachedTeacherSession(token); teacher != nil {
+		return teacher, nil
+	}
+	now := time.Now().UTC()
 	row := app.db.QueryRow(`
-select t.id, t.username, t.display_name, t.password_hash, t.role, t.disabled
+select t.id, t.username, t.display_name, t.password_hash, t.role, t.disabled, s.expires_at
 from sessions s
 join teachers t on t.id = s.teacher_id
 where s.token = ? and s.expires_at > ?`,
 		token,
-		time.Now().UTC().Format(time.RFC3339),
+		now.Format(time.RFC3339),
 	)
 	var teacher teacherRecord
-	if err := row.Scan(&teacher.ID, &teacher.Username, &teacher.DisplayName, &teacher.PasswordHash, &teacher.Role, &teacher.Disabled); err != nil {
+	var expiresAtRaw string
+	if err := row.Scan(&teacher.ID, &teacher.Username, &teacher.DisplayName, &teacher.PasswordHash, &teacher.Role, &teacher.Disabled, &expiresAtRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errors.New("session not found")
 		}
 		return nil, err
 	}
+	if expiresAt, err := time.Parse(time.RFC3339, expiresAtRaw); err == nil && expiresAt.After(now) {
+		app.storeTeacherSession(token, teacher, expiresAt)
+	}
 	return &teacher, nil
 }
 
 func (app *App) findStudentBySession(token string) (*studentRecord, error) {
+	if student := app.cachedStudentSession(token); student != nil {
+		return student, nil
+	}
+	now := time.Now().UTC()
 	row := app.db.QueryRow(`
-select s.id, s.class_id, s.student_no, s.display_name, s.password_hash, s.activated_at, c.name, s.must_change_password
+select s.id, s.class_id, s.student_no, s.display_name, s.password_hash, s.activated_at, c.name, s.must_change_password, ss.expires_at
 from student_sessions ss
 join students s on s.id = ss.student_id
 join classes c on c.id = s.class_id
 where ss.token = ? and ss.expires_at > ?`,
 		token,
-		time.Now().UTC().Format(time.RFC3339),
+		now.Format(time.RFC3339),
 	)
 	var student studentRecord
+	var expiresAtRaw string
 	if err := row.Scan(
 		&student.ID,
 		&student.ClassID,
@@ -9511,11 +9981,15 @@ where ss.token = ? and ss.expires_at > ?`,
 		&student.ActivatedAt,
 		&student.ClassName,
 		&student.MustChangePassword,
+		&expiresAtRaw,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errors.New("session not found")
 		}
 		return nil, err
+	}
+	if expiresAt, err := time.Parse(time.RFC3339, expiresAtRaw); err == nil && expiresAt.After(now) {
+		app.storeStudentSession(token, student, expiresAt)
 	}
 	return &student, nil
 }
@@ -10715,13 +11189,10 @@ func (app *App) listFileEntries(space string, classID *int64, currentPath string
 	if _, _, err := app.storageDir(space, classID); err != nil {
 		return nil, err
 	}
-	query := `select id, space, class_id, parent_path, item_path, name, kind, mime_type, size, disk_path, created_at, updated_at from file_entries where space = ? and parent_path = ?`
-	args := []any{space, currentPath}
-	if classID == nil {
-		query += ` and class_id is null`
-	} else {
-		query += ` and class_id = ?`
-		args = append(args, *classID)
+	query := `select id, space, class_id, parent_path, item_path, name, kind, mime_type, size, disk_path, created_at, updated_at from file_entries where space = ? and ifnull(class_id, 0) = ? and parent_path = ?`
+	args := []any{space, int64(0), currentPath}
+	if classID != nil {
+		args[1] = *classID
 	}
 	query += ` order by kind desc, name asc`
 	rows, err := app.db.Query(query, args...)
@@ -10760,53 +11231,26 @@ func fileEntryListOrderBy(sort string) string {
 	}
 }
 
+// itemPathDescendantRange returns a half-open [lower, upper) range covering all
+// descendant item paths under root. It avoids non-indexable LIKE patterns and
+// keeps comparisons byte-exact for folder names containing wildcard characters.
+func itemPathDescendantRange(root string) (string, string) {
+	if root == "/" || root == "" {
+		return "/", "0"
+	}
+	return root + "/", root + "0"
+}
+
 func (app *App) listFileEntriesPage(space string, classID *int64, currentPath string, listQuery teacherListQuery) ([]fileEntry, paginationPayload, error) {
-	if _, _, err := app.storageDir(space, classID); err != nil {
-		return nil, paginationPayload{}, err
-	}
-	whereClause := ` where e.space = ? and e.parent_path = ?`
-	args := []any{space, currentPath}
-	if classID == nil {
-		whereClause += ` and e.class_id is null`
-	} else {
-		whereClause += ` and e.class_id = ?`
-		args = append(args, *classID)
-	}
-
-	var total int
-	if err := app.db.QueryRow(`select count(*) from file_entries e`+whereClause, args...).Scan(&total); err != nil {
-		return nil, paginationPayload{}, err
-	}
-
-	query := `select e.id, e.space, e.class_id, e.parent_path, e.item_path, e.name, e.kind, e.mime_type, ` +
-		fileEntryEffectiveSizeExpression +
-		`, e.disk_path, e.created_at, e.updated_at from file_entries e` +
-		whereClause +
-		fileEntryListOrderBy(listQuery.Sort)
-	queryArgs := append([]any(nil), args...)
-	if listQuery.Paged {
-		query += ` limit ? offset ?`
-		queryArgs = append(queryArgs, listQuery.PageSize, listQuery.Offset)
-	}
-
-	rows, err := app.db.Query(query, queryArgs...)
+	items, err := app.listFileEntries(space, classID, currentPath)
 	if err != nil {
 		return nil, paginationPayload{}, err
 	}
-	defer rows.Close()
-
-	items := make([]fileEntry, 0, listQuery.PageSize)
-	for rows.Next() {
-		var entry fileEntry
-		if err := rows.Scan(&entry.ID, &entry.Space, &entry.ClassID, &entry.ParentPath, &entry.ItemPath, &entry.Name, &entry.Kind, &entry.MimeType, &entry.Size, &entry.DiskPath, &entry.CreatedAt, &entry.UpdatedAt); err != nil {
-			return nil, paginationPayload{}, err
-		}
-		items = append(items, entry)
-	}
-	if err := rows.Err(); err != nil {
+	if err := app.applyFileEntryFolderSizes(items); err != nil {
 		return nil, paginationPayload{}, err
 	}
-	return items, buildTeacherListPagination(total, listQuery, len(items)), nil
+	items, pagination := sortAndPaginateFileEntries(items, listQuery)
+	return items, pagination, nil
 }
 
 func (app *App) searchFileEntries(space string, classID *int64, currentPath, query string) ([]fileEntry, error) {
@@ -10821,20 +11265,18 @@ func (app *App) searchFileEntries(space string, classID *int64, currentPath, que
 		return nil, domainError{Status: http.StatusUnprocessableEntity, Code: "invalid_request", Message: "q 不能为空"}
 	}
 
-	sqlQuery := `select id, space, class_id, parent_path, item_path, name, kind, mime_type, size, disk_path, created_at, updated_at from file_entries where space = ?`
-	args := []any{space}
-	if classID == nil {
-		sqlQuery += ` and class_id is null`
-	} else {
-		sqlQuery += ` and class_id = ?`
-		args = append(args, *classID)
+	classIDValue := int64(0)
+	if classID != nil {
+		classIDValue = *classID
 	}
-	if currentPath == "/" {
-		sqlQuery += ` and item_path like ?`
-		args = append(args, "/%")
-	} else {
-		sqlQuery += ` and item_path like ?`
-		args = append(args, currentPath+"/%")
+	sqlQuery := `select id, space, class_id, parent_path, item_path, name, kind, mime_type, size, disk_path, created_at, updated_at from file_entries where space = ? and ifnull(class_id, 0) = ?`
+	args := []any{space, classIDValue}
+	lowerBound, upperBound := itemPathDescendantRange(currentPath)
+	sqlQuery += ` and item_path >= ? and item_path < ?`
+	args = append(args, lowerBound, upperBound)
+	if parsedQuery.TypeFilter == "dir" || parsedQuery.TypeFilter == "file" {
+		sqlQuery += ` and kind = ?`
+		args = append(args, parsedQuery.TypeFilter)
 	}
 	sqlQuery += ` order by kind desc, item_path asc`
 
@@ -11111,14 +11553,12 @@ func nullableInt(value sql.NullInt64) any {
 }
 
 func (app *App) ensurePathAvailable(space string, classID *int64, itemPath string) error {
-	query := `select count(*) from file_entries where space = ? and item_path = ?`
-	args := []any{space, itemPath}
-	if classID == nil {
-		query += ` and class_id is null`
-	} else {
-		query += ` and class_id = ?`
-		args = append(args, *classID)
+	classIDValue := int64(0)
+	if classID != nil {
+		classIDValue = *classID
 	}
+	query := `select count(*) from file_entries where space = ? and ifnull(class_id, 0) = ? and item_path = ?`
+	args := []any{space, classIDValue, itemPath}
 	var count int
 	if err := app.db.QueryRow(query, args...).Scan(&count); err != nil {
 		return err
@@ -11130,14 +11570,12 @@ func (app *App) ensurePathAvailable(space string, classID *int64, itemPath strin
 }
 
 func (app *App) findEntryByPath(space string, classID *int64, itemPath string) (*fileEntry, error) {
-	query := `select id, space, class_id, parent_path, item_path, name, kind, mime_type, size, disk_path, created_at, updated_at from file_entries where space = ? and item_path = ?`
-	args := []any{space, itemPath}
-	if classID == nil {
-		query += ` and class_id is null`
-	} else {
-		query += ` and class_id = ?`
-		args = append(args, *classID)
+	classIDValue := int64(0)
+	if classID != nil {
+		classIDValue = *classID
 	}
+	query := `select id, space, class_id, parent_path, item_path, name, kind, mime_type, size, disk_path, created_at, updated_at from file_entries where space = ? and ifnull(class_id, 0) = ? and item_path = ?`
+	args := []any{space, classIDValue, itemPath}
 
 	row := app.db.QueryRow(query, args...)
 	var entry fileEntry
@@ -11431,14 +11869,16 @@ func (app *App) copyDirectoryEntry(entry *fileEntry, destinationSpace string, de
 }
 
 func (app *App) listDescendants(entry *fileEntry) ([]fileEntry, error) {
+	lowerBound, upperBound := itemPathDescendantRange(entry.ItemPath)
 	rows, err := app.db.Query(`
 select id, space, class_id, parent_path, item_path, name, kind, mime_type, size, disk_path, created_at, updated_at
 from file_entries
-where space = ? and ifnull(class_id, 0) = ? and item_path like ?
+where space = ? and ifnull(class_id, 0) = ? and item_path >= ? and item_path < ?
 order by length(item_path) asc, item_path asc`,
 		entry.Space,
 		classIDKey(entry.ClassID),
-		entry.ItemPath+"/%",
+		lowerBound,
+		upperBound,
 	)
 	if err != nil {
 		return nil, err
@@ -11666,9 +12106,9 @@ func (app *App) renameDescendants(entry *fileEntry, newPath, newDiskPath string)
 	newPrefix := newPath + "/"
 	oldDiskPrefix := entry.DiskPath + "/"
 	newDiskPrefix := newDiskPath + "/"
-	// 目录名可能含 %、_、\ 等 LIKE 通配符，转义后匹配才精确，避免误改兄弟目录
-	escapedPattern := escapeLikePattern(oldPrefix) + "%"
-	rows, err := app.db.Query(`select id, item_path, disk_path from file_entries where item_path like ? escape '\' and space = ? and ifnull(class_id, 0) = ?`, escapedPattern, entry.Space, classIDKey(entry.ClassID))
+	// 用半开区间精确匹配子路径：目录名含 %、_、\ 时也不会误改兄弟目录。
+	lowerBound, upperBound := itemPathDescendantRange(entry.ItemPath)
+	rows, err := app.db.Query(`select id, item_path, disk_path from file_entries where item_path >= ? and item_path < ? and space = ? and ifnull(class_id, 0) = ?`, lowerBound, upperBound, entry.Space, classIDKey(entry.ClassID))
 	if err != nil {
 		return err
 	}
@@ -11732,7 +12172,8 @@ func (app *App) deleteEntry(entryID int64) error {
 		return err
 	}
 	if entry.Kind == "dir" {
-		_, err = app.db.Exec(`delete from file_entries where id = ? or (space = ? and ifnull(class_id, 0) = ? and item_path like ?)`, entry.ID, entry.Space, classIDKey(entry.ClassID), entry.ItemPath+"/%")
+		lowerBound, upperBound := itemPathDescendantRange(entry.ItemPath)
+		_, err = app.db.Exec(`delete from file_entries where id = ? or (space = ? and ifnull(class_id, 0) = ? and item_path >= ? and item_path < ?)`, entry.ID, entry.Space, classIDKey(entry.ClassID), lowerBound, upperBound)
 		return err
 	}
 	_, err = app.db.Exec(`delete from file_entries where id = ?`, entry.ID)

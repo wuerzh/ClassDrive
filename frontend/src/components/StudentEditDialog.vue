@@ -14,26 +14,32 @@
           <div class="copy-dialog__eyebrow">{{ eyebrow }}</div>
           <h3 id="student-edit-title" class="copy-dialog__title">{{ title }}</h3>
         </div>
-        <button class="button button--ghost" type="button" data-testid="student-edit-cancel-top" @click="emit('cancel')">
+        <button
+          class="button button--ghost"
+          type="button"
+          :disabled="loading"
+          data-testid="student-edit-cancel-top"
+          @click="emit('cancel')"
+        >
           关闭
         </button>
       </div>
 
       <label class="field">
         <span>学号</span>
-        <input v-model="draftStudentNo" class="copy-dialog__search" type="text" data-testid="student-edit-no" />
+        <input v-model="draftStudentNo" class="copy-dialog__search" type="text" data-testid="student-edit-no" @keyup.enter="handleEnter" />
       </label>
 
       <label class="field">
         <span>姓名</span>
-        <input v-model="draftDisplayName" class="copy-dialog__search" type="text" data-testid="student-edit-name" />
+        <input v-model="draftDisplayName" class="copy-dialog__search" type="text" data-testid="student-edit-name" @keyup.enter="handleEnter" />
       </label>
 
       <div class="copy-dialog__actions">
-        <button class="button" type="button" data-testid="student-edit-cancel" @click="emit('cancel')">
+        <button class="button" type="button" :disabled="loading" data-testid="student-edit-cancel" @click="emit('cancel')">
           取消
         </button>
-        <button class="button button--primary" type="button" data-testid="student-edit-confirm" :disabled="confirmDisabled" @click="submit">
+        <button class="button button--primary" type="button" data-testid="student-edit-confirm" :disabled="confirmDisabled || loading" @click="submit">
           {{ confirmLabel }}
         </button>
       </div>
@@ -52,6 +58,7 @@ const props = defineProps<{
   title?: string;
   eyebrow?: string;
   confirmLabel?: string;
+  loading?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -88,12 +95,19 @@ const confirmDisabled = computed(() => {
 });
 
 function submit() {
-  if (confirmDisabled.value) {
+  if (confirmDisabled.value || props.loading) {
     return;
   }
   emit("confirm", {
     studentNo: draftStudentNo.value.trim(),
     displayName: draftDisplayName.value.trim(),
   });
+}
+
+function handleEnter(event: KeyboardEvent): void {
+  if (event.isComposing) {
+    return;
+  }
+  submit();
 }
 </script>

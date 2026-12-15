@@ -44,7 +44,13 @@
       </div>
 
       <div class="settings-actions">
-        <button class="button button--primary" type="button" data-testid="teacher-detail-save" @click="saveTeacher">
+        <button
+          class="button button--primary"
+          type="button"
+          :disabled="loadingTeacher || savingTeacher"
+          data-testid="teacher-detail-save"
+          @click="saveTeacher"
+        >
           保存老师账号
         </button>
       </div>
@@ -77,6 +83,10 @@ const displayName = ref("");
 const role = ref<"owner" | "staff">("staff");
 const disabled = ref(false);
 const password = ref("");
+const loadingTeacher = ref(false);
+const savingTeacher = ref(false);
+const loadedTeacherId = ref<number | null>(null);
+let loadTeacherRequestToken = 0;
 
 const teacherSummaryItems = computed<Array<{ label: string; value: string; tone?: StatusPillTone }>>(() => [
   { label: "登录账号", value: teacher.value?.username || "加载中" },
@@ -91,26 +101,49 @@ const teacherSummaryItems = computed<Array<{ label: string; value: string; tone?
 const effectiveTeacherId = computed(() => props.teacherId ?? Number(route.params.teacherId));
 
 async function loadTeacher() {
-  if (!Number.isFinite(effectiveTeacherId.value) || effectiveTeacherId.value <= 0) {
+  const teacherId = effectiveTeacherId.value;
+  if (!Number.isFinite(teacherId) || teacherId <= 0) {
     return;
   }
-  const current = await teacherUsersStore.loadTeacher(effectiveTeacherId.value, true);
-  if (!current) {
-    return;
+  const requestToken = ++loadTeacherRequestToken;
+  loadingTeacher.value = true;
+  loadedTeacherId.value = null;
+  try {
+    const current = await teacherUsersStore.loadTeacher(teacherId, true);
+    if (requestToken !== loadTeacherRequestToken) {
+      return;
+    }
+    if (!current) {
+      return;
+    }
+    displayName.value = current.displayName;
+    role.value = current.role;
+    disabled.value = current.disabled;
+    loadedTeacherId.value = current.id;
+  } finally {
+    if (requestToken === loadTeacherRequestToken) {
+      loadingTeacher.value = false;
+    }
   }
-  displayName.value = current.displayName;
-  role.value = current.role;
-  disabled.value = current.disabled;
 }
 
 async function saveTeacher() {
-  if (!Number.isFinite(effectiveTeacherId.value) || effectiveTeacherId.value <= 0) {
+  if (savingTeacher.value) {
+    return;
+  }
+  const teacherId = effectiveTeacherId.value;
+  if (!Number.isFinite(teacherId) || teacherId <= 0) {
     toastStore.push("error", "老师账号不存在");
     return;
   }
+  if (loadedTeacherId.value !== teacherId) {
+    toastStore.push("error", "老师账号信息尚未加载完成，请稍后重试");
+    return;
+  }
 
+  savingTeacher.value = true;
   try {
-    const current = await teacherUsersStore.saveTeacher(effectiveTeacherId.value, {
+    const current = await teacherUsersStore.saveTeacher(teacherId, {
       displayName: displayName.value.trim(),
       role: role.value,
       disabled: disabled.value,
@@ -125,6 +158,8 @@ async function saveTeacher() {
     toastStore.push("success", "老师账号已更新");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "更新老师账号失败");
+  } finally {
+    savingTeacher.value = false;
   }
 }
 

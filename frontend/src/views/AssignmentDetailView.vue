@@ -153,6 +153,7 @@
                   <button
                     class="button button--success classes-page__submission-action"
                     type="button"
+                    :disabled="bulkReviewing"
                     data-testid="assignment-submission-review-mark-all"
                     @click="markAllSubmissionsReviewed"
                   >
@@ -269,6 +270,7 @@
           data-testid="assignment-submission-review-drawer"
           size="min(1280px, 96vw)"
           :close-on-click-modal="true"
+          :close-on-press-escape="submissionPreviewItem === null"
           :before-close="handleReviewDrawerBeforeClose"
           :teleported="false"
         >
@@ -383,6 +385,7 @@
                     <button
                       class="button button--primary"
                       type="button"
+                      :disabled="reviewSaving"
                       :data-testid="`assignment-submission-review-save-${activeSubmission.id}`"
                       @click="saveSubmissionReview(activeSubmission.id)"
                     >
@@ -570,11 +573,19 @@
         />
     </section>
 
-    <div v-if="assignment && assignmentMissingStatsOpen" class="copy-dialog-backdrop" @click.self="closeAssignmentMissingStatsDialog">
+    <div
+      v-if="assignment && assignmentMissingStatsOpen"
+      ref="missingStatsDialogRef"
+      class="copy-dialog-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="assignment-detail-missing-dialog-title"
+      @click.self="closeAssignmentMissingStatsDialog"
+    >
       <section class="copy-dialog assignment-missing-dialog" data-testid="assignment-detail-missing-dialog">
         <div class="copy-dialog__header">
           <div>
-            <h3 class="copy-dialog__title">{{ `${assignment.title} · 未交名单` }}</h3>
+            <h3 id="assignment-detail-missing-dialog-title" class="copy-dialog__title">{{ `${assignment.title} · 未交名单` }}</h3>
           </div>
           <button class="button button--ghost" type="button" data-testid="assignment-detail-missing-close" @click="closeAssignmentMissingStatsDialog">
             关闭
@@ -640,16 +651,20 @@
 
   <div
     v-if="assignment && editDialogOpen"
+    ref="editDialogRef"
     class="copy-dialog-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="assignment-edit-dialog-title"
     data-testid="assignment-edit-backdrop"
     @click.self="closeEditDialog"
   >
       <section class="copy-dialog assignment-edit-dialog" data-testid="assignment-edit-dialog">
         <div class="copy-dialog__header">
           <div>
-            <h3 class="copy-dialog__title">修改作业</h3>
+            <h3 id="assignment-edit-dialog-title" class="copy-dialog__title">修改作业</h3>
           </div>
-          <button class="button button--ghost" type="button" data-testid="assignment-edit-close" @click="closeEditDialog">
+          <button class="button button--ghost" type="button" :disabled="savingEdit || deletingAssignment" data-testid="assignment-edit-close" @click="closeEditDialog">
             关闭
           </button>
         </div>
@@ -748,6 +763,7 @@
               <button
                 class="button button--primary"
                 type="button"
+                :disabled="savingEdit || deletingAssignment"
                 data-testid="assignment-save-submit"
                 @click="saveAssignment"
               >
@@ -756,6 +772,7 @@
               <button
                 class="button"
                 type="button"
+                :disabled="savingEdit || deletingAssignment"
                 data-testid="assignment-delete-submit"
                 @click="removeAssignment"
               >
@@ -864,7 +881,8 @@
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
 import { computed, ref, watch } from "vue";
-import { ElDatePicker, ElDrawer } from "element-plus";
+import { ElDatePicker } from "element-plus/es/components/date-picker/index";
+import { ElDrawer } from "element-plus/es/components/drawer/index";
 import { RouterLink, useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import FilePreviewDialog from "@/components/FilePreviewDialog.vue";
@@ -873,6 +891,7 @@ import ResourceList from "@/components/ResourceList.vue";
 import SectionIntro from "@/components/SectionIntro.vue";
 import StatusPill from "@/components/StatusPill.vue";
 import SubmissionFileGrid from "@/components/SubmissionFileGrid.vue";
+import { useFocusTrap } from "@/composables/useFocusTrap";
 import { api, ApiError, type AssignmentAttachmentItem } from "@/api/client";
 import { useAssignmentDetailStore, type AssignmentSubmissionSort } from "@/stores/assignment-detail";
 import { useClassesStore } from "@/stores/classes";
@@ -960,6 +979,19 @@ const submissionPreviewErrorText = ref("");
 const submissionPreviewTextCache = ref(new Map<number, string>());
 const submissionFileViewMode = ref<SubmissionFileViewMode>("grid");
 const submissionFileGridSize = ref<SubmissionFileGridSize>("xlarge");
+const editDialogRef = ref<HTMLElement | null>(null);
+const missingStatsDialogRef = ref<HTMLElement | null>(null);
+const reviewSaving = ref(false);
+const bulkReviewing = ref(false);
+const savingEdit = ref(false);
+const deletingAttachment = ref(false);
+const deletingAssignment = ref(false);
+let submissionPreviewRequestToken = 0;
+let assignmentMissingStatsRequestToken = 0;
+let loadPageRequestToken = 0;
+
+useFocusTrap(editDialogRef, () => closeEditDialog(), editDialogOpen);
+useFocusTrap(missingStatsDialogRef, () => closeAssignmentMissingStatsDialog(), assignmentMissingStatsOpen);
 
 const currentClassId = computed(() => {
   const parsed = Number(route.params.classId);
@@ -1441,14 +1473,13 @@ async function markSubmissionReviewedOnOpen(submissionID: number) {
   }
   const draft = submissionReviewDrafts.value[submissionID];
   try {
-    const updated = await assignmentDetailStore.saveSubmissionReview({
+    await assignmentDetailStore.saveSubmissionReview({
       assignmentId: currentAssignmentId.value,
       classId: currentClassId.value,
       submissionId: submissionID,
       reviewStatus: "reviewed",
       teacherComment: draft?.teacherComment ?? target.teacherCommentSummary,
     });
-    assignmentDetailStore.setActiveSubmission(updated.id);
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "自动标记已批改失败，可手动保存");
   }
@@ -1497,6 +1528,7 @@ function cancelCloseReviewDrawer() {
 }
 
 function closeSubmissionPreview() {
+  submissionPreviewRequestToken += 1;
   submissionPreviewItem.value = null;
   submissionPreviewTextContent.value = "";
   submissionPreviewMarkdownContent.value = "";
@@ -1508,6 +1540,7 @@ async function previewSubmissionItem(item: AssignmentAttachmentItem) {
   if (!canPreviewSubmissionItem(item)) {
     return;
   }
+  const requestToken = ++submissionPreviewRequestToken;
   const previewItem = toSubmissionPreviewItem(item);
   const kind = resolvePreviewKind(previewItem);
   submissionPreviewItem.value = previewItem;
@@ -1536,15 +1569,23 @@ async function previewSubmissionItem(item: AssignmentAttachmentItem) {
     }
     const text = await response.text();
     submissionPreviewTextCache.value.set(previewItem.id, text);
+    if (requestToken !== submissionPreviewRequestToken || submissionPreviewItem.value?.id !== previewItem.id) {
+      return;
+    }
     if (kind === "markdown") {
       submissionPreviewMarkdownContent.value = renderMarkdownPreview(text);
     } else {
       submissionPreviewTextContent.value = text;
     }
   } catch {
+    if (requestToken !== submissionPreviewRequestToken || submissionPreviewItem.value?.id !== previewItem.id) {
+      return;
+    }
     submissionPreviewErrorText.value = "预览失败，请下载后查看。";
   } finally {
-    submissionPreviewLoading.value = false;
+    if (requestToken === submissionPreviewRequestToken) {
+      submissionPreviewLoading.value = false;
+    }
   }
 }
 
@@ -1580,6 +1621,9 @@ function openEditDialog() {
 }
 
 function closeEditDialog() {
+  if (savingEdit.value) {
+    return;
+  }
   if (hasEditDialogDraftChanges.value) {
     editDialogDiscardConfirmOpen.value = true;
     return;
@@ -1614,6 +1658,7 @@ async function loadPage() {
     assignmentDetailStore.notFound = true;
     return;
   }
+  const requestToken = ++loadPageRequestToken;
   applySubmissionStateFromRoute();
   const canReuseAssignment = assignment.value?.id === currentAssignmentId.value
     && assignment.value.classId === currentClassId.value
@@ -1623,7 +1668,13 @@ async function loadPage() {
       await assignmentDetailStore.loadSubmissions(currentClassId.value, currentAssignmentId.value, buildSubmissionRequestOptions());
     } else {
       await loadClasses();
+      if (requestToken !== loadPageRequestToken) {
+        return;
+      }
       await assignmentDetailStore.loadPage(currentClassId.value, currentAssignmentId.value, buildSubmissionRequestOptions());
+    }
+    if (requestToken !== loadPageRequestToken) {
+      return;
     }
     if (submissionPage.value > submissionTotalPages.value) {
       await replaceSubmissionRoute({ page: submissionTotalPages.value });
@@ -1631,6 +1682,9 @@ async function loadPage() {
     }
     applyPendingDrawerBoundarySelection();
   } catch (error) {
+    if (requestToken !== loadPageRequestToken) {
+      return;
+    }
     drawerNavigationLoading.value = false;
     pendingDrawerBoundarySelection.value = null;
     toastStore.push("error", error instanceof ApiError ? error.message : "加载作业详情失败");
@@ -1687,31 +1741,37 @@ function openAttachmentUpload() {
 }
 
 async function saveSubmissionReview(submissionID: number) {
-  if (!currentClassId.value || !currentAssignmentId.value) {
+  if (reviewSaving.value || !currentClassId.value || !currentAssignmentId.value) {
     return;
   }
   const draft = submissionReviewDrafts.value[submissionID];
   if (!draft) {
     return;
   }
+  reviewSaving.value = true;
   try {
-    const updated = await assignmentDetailStore.saveSubmissionReview({
+    await assignmentDetailStore.saveSubmissionReview({
       assignmentId: currentAssignmentId.value,
       classId: currentClassId.value,
       submissionId: submissionID,
       reviewStatus: draft.reviewStatus,
       teacherComment: draft.teacherComment,
     });
-    assignmentDetailStore.setActiveSubmission(updated.id);
     toastStore.push("success", "批改摘要已保存");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "保存批改摘要失败");
+  } finally {
+    reviewSaving.value = false;
   }
 }
 
 async function openAssignmentMissingStatsDialog() {
   assignmentMissingStatsOpen.value = true;
   assignmentMissingStatsPage.value = 1;
+  assignmentMissingStatsRows.value = [];
+  assignmentMissingRosterTotal.value = 0;
+  assignmentMissingSubmittedTotal.value = 0;
+  assignmentMissingStatsLoading.value = true;
   await loadAssignmentMissingStats();
 }
 
@@ -1720,10 +1780,12 @@ function closeAssignmentMissingStatsDialog() {
 }
 
 async function loadAssignmentMissingStats() {
+  const requestToken = ++assignmentMissingStatsRequestToken;
   if (!currentClassId.value || !currentAssignmentId.value) {
     assignmentMissingStatsRows.value = [];
     assignmentMissingRosterTotal.value = 0;
     assignmentMissingSubmittedTotal.value = 0;
+    assignmentMissingStatsLoading.value = false;
     return;
   }
   assignmentMissingStatsLoading.value = true;
@@ -1732,6 +1794,9 @@ async function loadAssignmentMissingStats() {
       classId: currentClassId.value,
       assignmentIds: [currentAssignmentId.value],
     });
+    if (requestToken !== assignmentMissingStatsRequestToken) {
+      return;
+    }
     assignmentMissingRosterTotal.value = statistics.rosterTotal;
     assignmentMissingSubmittedTotal.value = statistics.submittedTotal;
 
@@ -1747,12 +1812,17 @@ async function loadAssignmentMissingStats() {
       assignmentMissingStatsPage.value = assignmentMissingStatsTotalPages.value;
     }
   } catch (error) {
+    if (requestToken !== assignmentMissingStatsRequestToken) {
+      return;
+    }
     toastStore.push("error", error instanceof ApiError ? error.message : "统计未交名单失败");
     assignmentMissingStatsRows.value = [];
     assignmentMissingRosterTotal.value = 0;
     assignmentMissingSubmittedTotal.value = 0;
   } finally {
-    assignmentMissingStatsLoading.value = false;
+    if (requestToken === assignmentMissingStatsRequestToken) {
+      assignmentMissingStatsLoading.value = false;
+    }
   }
 }
 
@@ -1803,9 +1873,10 @@ function exportAssignmentMissingStats() {
 }
 
 async function markAllSubmissionsReviewed() {
-  if (!currentClassId.value || !currentAssignmentId.value) {
+  if (bulkReviewing.value || !currentClassId.value || !currentAssignmentId.value) {
     return;
   }
+  bulkReviewing.value = true;
   try {
     const allSubmissions: typeof submissions.value = [];
     let page = 1;
@@ -1837,11 +1908,13 @@ async function markAllSubmissionsReviewed() {
     toastStore.push("success", `已将 ${allSubmissions.length} 份提交标记为已批改`);
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "一键批改失败");
+  } finally {
+    bulkReviewing.value = false;
   }
 }
 
 async function saveAssignment() {
-  if (!assignment.value || !currentClassId.value || !currentAssignmentId.value) {
+  if (savingEdit.value || !assignment.value || !currentClassId.value || !currentAssignmentId.value) {
     return;
   }
   if (!editTitle.value.trim()) {
@@ -1853,6 +1926,7 @@ async function saveAssignment() {
     toastStore.push("error", "最少文件数需在 1 到 500 之间");
     return;
   }
+  savingEdit.value = true;
   try {
     const updated = await assignmentDetailStore.saveAssignment({
       assignmentId: currentAssignmentId.value,
@@ -1872,6 +1946,8 @@ async function saveAssignment() {
     toastStore.push("success", "作业已更新");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "更新作业失败");
+  } finally {
+    savingEdit.value = false;
   }
 }
 
@@ -1906,26 +1982,33 @@ function removeAttachment(fileId: number, fileName: string) {
 }
 
 async function confirmRemoveAttachment() {
-  if (!currentClassId.value || !currentAssignmentId.value || !pendingAttachmentDelete.value) {
+  if (deletingAttachment.value || !currentClassId.value || !currentAssignmentId.value || !pendingAttachmentDelete.value) {
     return;
   }
+  deletingAttachment.value = true;
   try {
     await assignmentDetailStore.deleteAttachment(currentClassId.value, currentAssignmentId.value, pendingAttachmentDelete.value.id);
     pendingAttachmentDelete.value = null;
     toastStore.push("success", "附件已删除");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "删除附件失败");
+  } finally {
+    deletingAttachment.value = false;
   }
 }
 
 function removeAssignment() {
+  if (savingEdit.value || deletingAssignment.value) {
+    return;
+  }
   pendingAssignmentDelete.value = true;
 }
 
 async function confirmRemoveAssignment() {
-  if (!assignment.value || !currentClassId.value || !currentAssignmentId.value) {
+  if (deletingAssignment.value || !assignment.value || !currentClassId.value || !currentAssignmentId.value) {
     return;
   }
+  deletingAssignment.value = true;
   try {
     await assignmentDetailStore.deleteAssignment(currentClassId.value, currentAssignmentId.value);
     pendingAssignmentDelete.value = false;
@@ -1933,6 +2016,8 @@ async function confirmRemoveAssignment() {
     await router.push(backLink.value);
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "删除作业失败");
+  } finally {
+    deletingAssignment.value = false;
   }
 }
 

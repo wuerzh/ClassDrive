@@ -15,6 +15,23 @@ const config = {
   build: {
     outDir: fileURLToPath(new URL("../internal/server/dist", import.meta.url)),
     emptyOutDir: true,
+    cssCodeSplit: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) {
+            return undefined;
+          }
+          if (id.includes("element-plus") || id.includes("@element-plus")) {
+            return undefined;
+          }
+          if (id.includes("marked") || id.includes("dompurify")) {
+            return "vendor-markdown";
+          }
+          return "vendor";
+        },
+      },
+    },
   },
   test: {
     environment: "jsdom",

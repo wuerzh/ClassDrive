@@ -5,12 +5,16 @@ export type AppTheme = "light" | "dark";
 const storageKey = "classdrive-theme";
 const currentTheme = ref<AppTheme>("light");
 
-function applyTheme(theme: AppTheme) {
+function applyTheme(theme: AppTheme, persist = true) {
   currentTheme.value = theme;
   if (typeof document !== "undefined") {
     document.documentElement.classList.toggle("dark", theme === "dark");
+    const themeColorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute("content", theme === "dark" ? "#1b2738" : "#f7f9fd");
+    }
   }
-  if (typeof window !== "undefined") {
+  if (persist && typeof window !== "undefined") {
     window.localStorage.setItem(storageKey, theme);
   }
 }
@@ -20,8 +24,14 @@ export function initializeTheme() {
     return currentTheme.value;
   }
   const stored = window.localStorage.getItem(storageKey);
-  const theme: AppTheme = stored === "dark" ? "dark" : "light";
-  applyTheme(theme);
+  if (stored === "dark" || stored === "light") {
+    applyTheme(stored, false);
+    return stored;
+  }
+  const prefersDark =
+    typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const theme: AppTheme = prefersDark ? "dark" : "light";
+  applyTheme(theme, false);
   return theme;
 }
 

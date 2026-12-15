@@ -184,8 +184,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { ElDatePicker } from "element-plus";
+import { computed, onUnmounted, reactive, ref, watch } from "vue";
+import { useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from "vue-router";
+import { ElDatePicker } from "element-plus/es/components/date-picker/index";
 import {
   api,
   ApiError,
@@ -198,33 +199,155 @@ import PaginationControls from "@/components/PaginationControls.vue";
 import type { StatusPillTone } from "@/types/status-pill";
 import { exportRowsToSpreadsheet } from "@/utils/spreadsheet-export";
 
+const route = useRoute();
+const router = useRouter();
+const auditLogsPath = route.path;
+
+const defaultLogPageSize = 8;
+const auditLogPageSizeOptions = [8, 16, 30];
+
+type AuditLogFilterState = {
+  logType: NonNullable<AuditLogFilters["logType"]>;
+  actorType: NonNullable<AuditLogFilters["actorType"]>;
+  result: NonNullable<AuditLogFilters["result"]>;
+  q: string;
+};
+
+type AuditLogQueryState = {
+  logType: NonNullable<AuditLogFilters["logType"]>;
+  actor: NonNullable<AuditLogFilters["actorType"]>;
+  result: NonNullable<AuditLogFilters["result"]>;
+  q: string;
+  ip: string;
+  from: string;
+  to: string;
+  page: number;
+  pageSize: number;
+};
+
+function parsePositiveInt(raw: unknown, fallback: number): number {
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function queryString(raw: unknown): string {
+  return typeof raw === "string" ? raw : "";
+}
+
+function normalizeLogType(raw: unknown): AuditLogQueryState["logType"] {
+  const value = queryString(raw);
+  return value === "login" || value === "operation" ? value : "";
+}
+
+function normalizeActorType(raw: unknown): AuditLogQueryState["actor"] {
+  const value = queryString(raw);
+  return value === "teacher" || value === "student" ? value : "";
+}
+
+function normalizeResult(raw: unknown): AuditLogQueryState["result"] {
+  const value = queryString(raw);
+  return value === "success" || value === "failure" ? value : "";
+}
+
+function normalizeAuditDate(raw: unknown): string {
+  const value = queryString(raw).trim();
+  return isAuditDateInput(value) ? value : "";
+}
+
+function normalizeAuditPageSize(value: number): number {
+  return auditLogPageSizeOptions.includes(value) ? value : defaultLogPageSize;
+}
+
+function parseAuditStateFromQuery(query: LocationQuery): AuditLogQueryState {
+  return {
+    logType: normalizeLogType(query.logType),
+    actor: normalizeActorType(query.actor),
+    result: normalizeResult(query.result),
+    q: queryString(query.q),
+    ip: queryString(query.ip),
+    from: normalizeAuditDate(query.from),
+    to: normalizeAuditDate(query.to),
+    page: parsePositiveInt(query.page, 1),
+    pageSize: normalizeAuditPageSize(parsePositiveInt(query.pageSize, defaultLogPageSize)),
+  };
+}
+
+function buildAuditLogsQuery(state: AuditLogQueryState): LocationQueryRaw {
+  const query: LocationQueryRaw = {};
+  if (state.logType) {
+    query.logType = state.logType;
+  }
+  if (state.actor) {
+    query.actor = state.actor;
+  }
+  if (state.result) {
+    query.result = state.result;
+  }
+  const keyword = state.q.trim();
+  if (keyword) {
+    query.q = keyword;
+  }
+  const ip = state.ip.trim();
+  if (ip) {
+    query.ip = ip;
+  }
+  if (state.from) {
+    query.from = state.from;
+  }
+  if (state.to) {
+    query.to = state.to;
+  }
+  if (state.page > 1) {
+    query.page = String(state.page);
+  }
+  if (state.pageSize !== defaultLogPageSize) {
+    query.pageSize = String(state.pageSize);
+  }
+  return query;
+}
+
+function sameAuditQuery(left: LocationQueryRaw, right: LocationQuery): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) {
+    return false;
+  }
+  return leftKeys.every((key) => {
+    const leftValue = left[key];
+    const rightValue = right[key];
+    return typeof leftValue === "string"
+      && typeof rightValue === "string"
+      && leftValue === rightValue;
+  });
+}
+
 const logs = ref<AuditLogItem[]>([]);
 const loading = ref(false);
 const errorText = ref("");
-const filters = reactive<AuditLogFilters>({
-  logType: "",
-  actorType: "",
-  result: "",
-  q: "",
+const filters = reactive<AuditLogFilterState>({
+  logType: normalizeLogType(route.query.logType),
+  actorType: normalizeActorType(route.query.actor),
+  result: normalizeResult(route.query.result),
+  q: queryString(route.query.q),
 });
-const auditIpQuery = ref("");
-const sharedDateFrom = ref("");
-const sharedDateTo = ref("");
+const auditIpQuery = ref(queryString(route.query.ip));
+const sharedDateFrom = ref(normalizeAuditDate(route.query.from));
+const sharedDateTo = ref(normalizeAuditDate(route.query.to));
 const clearBeforeDate = ref("");
 const clearConfirmOpen = ref(false);
 const clearLoading = ref(false);
 const clearFeedback = ref("");
-const auditLogPageSizeOptions = [8, 16, 30];
-const logPage = ref(1);
-const logPageSize = ref(8);
+const logPage = ref(parsePositiveInt(route.query.page, 1));
+const logPageSize = ref(normalizeAuditPageSize(parsePositiveInt(route.query.pageSize, defaultLogPageSize)));
 const logPagination = ref<PaginationPayload>({
   page: 1,
-  pageSize: 8,
+  pageSize: defaultLogPageSize,
   total: 0,
   totalPages: 1,
 });
 let logsRequestToken = 0;
 let filterTimer: number | undefined;
+let lastRouteFilterSignature = "";
 
 const clearConfirmMessage = computed(() => (
   `将清理 ${clearBeforeDate.value || "所选日期"} 以前的登录日志和操作日志。该操作不可撤销。`
@@ -242,6 +365,52 @@ const logTotalPages = computed(() => Math.max(1, logPagination.value.totalPages)
 const auditLogTableFrameStyle = computed<Record<string, string>>(() => ({
   "--audit-log-page-size": String(logPageSize.value),
 }));
+
+function currentAuditState(): AuditLogQueryState {
+  return {
+    logType: filters.logType,
+    actor: filters.actorType,
+    result: filters.result,
+    q: filters.q,
+    ip: auditIpQuery.value,
+    from: sharedDateFrom.value,
+    to: sharedDateTo.value,
+    page: logPage.value,
+    pageSize: logPageSize.value,
+  };
+}
+
+function applyAuditState(state: AuditLogQueryState): void {
+  filters.logType = state.logType;
+  filters.actorType = state.actor;
+  filters.result = state.result;
+  filters.q = state.q;
+  auditIpQuery.value = state.ip;
+  sharedDateFrom.value = state.from;
+  sharedDateTo.value = state.to;
+  logPage.value = state.page;
+  logPageSize.value = state.pageSize;
+}
+
+async function replaceAuditLogsRoute(
+  overrides: Partial<AuditLogQueryState> = {},
+  options: { reloadIfUnchanged?: boolean } = {},
+): Promise<void> {
+  const nextState: AuditLogQueryState = {
+    ...currentAuditState(),
+    ...overrides,
+  };
+  const query = buildAuditLogsQuery(nextState);
+  if (sameAuditQuery(query, route.query)) {
+    applyAuditState(parseAuditStateFromQuery(query as LocationQuery));
+    lastRouteFilterSignature = filterSignature.value;
+    if (options.reloadIfUnchanged) {
+      void loadLogs();
+    }
+    return;
+  }
+  await router.replace({ path: route.path, query });
+}
 
 function formatAuditTime(value: string): string {
   const parsed = new Date(value);
@@ -324,8 +493,15 @@ async function loadLogs(): Promise<void> {
     if (requestToken !== logsRequestToken) {
       return;
     }
+    const pagination = response.pagination;
+    const totalPages = Math.max(1, pagination?.totalPages ?? 1);
+    if (pagination && logPage.value > totalPages) {
+      logPagination.value = pagination;
+      await replaceAuditLogsRoute({ page: totalPages });
+      return;
+    }
     logs.value = response.logs ?? [];
-    logPagination.value = response.pagination;
+    logPagination.value = pagination;
   } catch (error) {
     if (requestToken !== logsRequestToken) {
       return;
@@ -341,7 +517,10 @@ async function loadLogs(): Promise<void> {
 }
 
 function resetFilters(): void {
-  const previousSignature = filterSignature.value;
+  if (filterTimer !== undefined) {
+    window.clearTimeout(filterTimer);
+    filterTimer = undefined;
+  }
   filters.logType = "";
   filters.actorType = "";
   filters.result = "";
@@ -350,9 +529,11 @@ function resetFilters(): void {
   sharedDateFrom.value = "";
   sharedDateTo.value = "";
   logPage.value = 1;
-  if (filterSignature.value === previousSignature) {
-    void loadLogs();
-  }
+  void replaceAuditLogsRoute({}, { reloadIfUnchanged: true });
+}
+
+function applyAuditFilters(): void {
+  void replaceAuditLogsRoute({ page: 1 }, { reloadIfUnchanged: true });
 }
 
 function scheduleFilterLoad(): void {
@@ -361,25 +542,32 @@ function scheduleFilterLoad(): void {
   }
   filterTimer = window.setTimeout(() => {
     filterTimer = undefined;
-    logPage.value = 1;
-    void loadLogs();
+    if (filterSignature.value === lastRouteFilterSignature) {
+      return;
+    }
+    applyAuditFilters();
   }, 120);
 }
 
 function updateLogPageSize(value: number): void {
-  logPageSize.value = value;
-  logPage.value = 1;
-  void loadLogs();
+  void replaceAuditLogsRoute(
+    { pageSize: normalizeAuditPageSize(value), page: 1 },
+    { reloadIfUnchanged: true },
+  );
 }
 
 function goPrevLogPage(): void {
-  logPage.value = Math.max(1, logPage.value - 1);
-  void loadLogs();
+  if (logPage.value <= 1) {
+    return;
+  }
+  void replaceAuditLogsRoute({ page: logPage.value - 1 }, { reloadIfUnchanged: true });
 }
 
 function goNextLogPage(): void {
-  logPage.value = Math.min(logTotalPages.value, logPage.value + 1);
-  void loadLogs();
+  if (logPage.value >= logTotalPages.value) {
+    return;
+  }
+  void replaceAuditLogsRoute({ page: logPage.value + 1 }, { reloadIfUnchanged: true });
 }
 
 function goLogPage(page: number): void {
@@ -387,8 +575,7 @@ function goLogPage(page: number): void {
   if (nextPage === logPage.value) {
     return;
   }
-  logPage.value = nextPage;
-  void loadLogs();
+  void replaceAuditLogsRoute({ page: nextPage }, { reloadIfUnchanged: true });
 }
 
 function isAuditDateInput(value: string): boolean {
@@ -406,6 +593,9 @@ function openClearConfirm(): void {
 }
 
 async function confirmClearLogs(): Promise<void> {
+  if (clearLoading.value) {
+    return;
+  }
   if (!isAuditDateInput(clearBeforeDate.value)) {
     errorText.value = "请输入要清理的日期，格式为 YYYY-MM-DD";
     clearConfirmOpen.value = false;
@@ -442,9 +632,18 @@ function exportAuditLogs(): void {
   });
 }
 
-onMounted(() => {
-  void loadLogs();
-});
+watch(
+  () => route.fullPath,
+  () => {
+    if (route.path !== auditLogsPath) {
+      return;
+    }
+    applyAuditState(parseAuditStateFromQuery(route.query));
+    lastRouteFilterSignature = filterSignature.value;
+    void loadLogs();
+  },
+  { immediate: true },
+);
 
 onUnmounted(() => {
   // Clear pending filter timer to prevent memory leak

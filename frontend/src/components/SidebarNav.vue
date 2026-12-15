@@ -19,8 +19,10 @@
             :to="item.href"
             class="sidebar__link"
             :class="{ 'is-placeholder': item.placeholder, 'is-active': isShellItemActive(item) }"
+            :aria-current="isShellItemActive(item) ? 'page' : undefined"
           >
-            {{ item.label }}
+            <NavIcon :name="item.key" class="sidebar__link-icon" />
+            <span class="sidebar__link-label">{{ item.label }}</span>
           </RouterLink>
         </div>
       </section>
@@ -31,7 +33,7 @@
           target="_blank"
           rel="noopener noreferrer"
           data-testid="app-author-link"
-        >wuerzh</a> | Ver: 1.9</span>
+        >wuerzh</a> | Ver: 1.10</span>
       <span>WX/QQ: 709868663</span>
     </footer>
   </aside>
@@ -39,6 +41,7 @@
 
 <script setup lang="ts">
 import { RouterLink, useRoute } from "vue-router";
+import NavIcon from "@/components/NavIcon.vue";
 import type { ShellItem } from "@/api/client";
 import { useShellStore } from "@/stores/shell";
 

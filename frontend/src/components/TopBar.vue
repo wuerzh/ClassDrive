@@ -1,5 +1,5 @@
 <template>
-  <header class="topbar">
+  <header class="topbar" :class="{ 'topbar--mobile-wrap': showFilesClassSelect || Boolean(topbarBackTarget) }">
     <div class="topbar__context-block">
       <RouterLink
         v-if="topbarBackTarget"
@@ -25,16 +25,31 @@
       </select>
     </div>
     <div class="topbar__actions">
-      <span class="topbar__user">{{ authStore.user?.displayName }}</span>
+      <button
+        class="button button--ghost topbar__command-trigger"
+        type="button"
+        data-testid="command-palette-open"
+        aria-label="打开快捷命令"
+        @click="openCommandPalette"
+      >
+        <NavIcon name="search" class="topbar__command-icon" />
+        <span class="topbar__command-label">快捷命令</span>
+        <kbd class="topbar__kbd">Ctrl K</kbd>
+      </button>
+      <div class="topbar__user-chip">
+        <span class="topbar__avatar" aria-hidden="true">{{ avatarInitial }}</span>
+        <span class="topbar__user">{{ authStore.user?.displayName }}</span>
+      </div>
       <button
         class="button button--ghost topbar__theme-toggle"
         type="button"
         data-testid="theme-toggle"
         @click="toggleTheme"
       >
-        {{ currentTheme === "dark" ? "浅色" : "深色" }}
+        <NavIcon name="theme" class="topbar__button-icon" />
+        <span>{{ currentTheme === "dark" ? "浅色" : "深色" }}</span>
       </button>
-      <button class="button button--ghost" type="button" @click="handleLogout">退出</button>
+      <button class="button button--ghost topbar__logout" type="button" @click="handleLogout">退出</button>
     </div>
   </header>
 </template>
@@ -45,6 +60,7 @@ import { computed, ref, watch } from "vue";
 import { isNavigationFailure, RouterLink, useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
 import { useClassesStore } from "@/stores/classes";
+import NavIcon from "@/components/NavIcon.vue";
 import { useTheme } from "@/utils/theme";
 
 const route = useRoute();
@@ -55,6 +71,10 @@ const { classes } = storeToRefs(classesStore);
 const { currentTheme, toggleTheme } = useTheme();
 
 const title = computed(() => String(route.meta.title ?? "工作台"));
+const avatarInitial = computed(() => {
+  const name = (authStore.user?.displayName ?? "").trim();
+  return name ? name.slice(0, 1).toUpperCase() : "师";
+});
 const showFilesClassSelect = computed(() => route.name === "files-class" || route.path.startsWith("/files/classes/"));
 const topbarBackTarget = computed(() => {
   if (route.name !== "assignment-detail") {
@@ -96,6 +116,10 @@ async function changeFilesClass(): Promise<void> {
 async function handleLogout() {
   await authStore.logout();
   await router.push("/login");
+}
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("classdrive:open-command-palette"));
 }
 
 watch(

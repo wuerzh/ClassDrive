@@ -1,17 +1,18 @@
 <template>
   <div
     v-if="open"
+    ref="dialogBackdropRef"
     class="copy-dialog-backdrop"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="share-edit-dialog-title"
     @click.self="handleClose"
-    @keydown.esc.stop.prevent="handleClose"
   >
     <section class="copy-dialog" data-testid="share-edit-dialog">
       <div class="copy-dialog__header">
         <div>
           <div class="copy-dialog__eyebrow">编辑分享</div>
-          <h3 class="copy-dialog__title">{{ share?.entryName ?? '' }}</h3>
+          <h3 id="share-edit-dialog-title" class="copy-dialog__title">{{ share?.entryName ?? '' }}</h3>
         </div>
         <button class="button button--ghost" type="button" @click="handleClose">
           关闭
@@ -69,6 +70,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useFocusTrap } from "@/composables/useFocusTrap";
 import { useLibrarySharesStore } from "@/stores/library-shares";
 import { ApiError, type LibraryShareItem } from "@/api/client";
 
@@ -89,6 +91,10 @@ const permission = ref<"view" | "download">("view");
 const expiresPreset = ref("7");
 const customExpiresDate = ref("");
 const formError = ref("");
+const dialogBackdropRef = ref<HTMLElement | null>(null);
+const openRef = computed(() => props.open);
+
+useFocusTrap(dialogBackdropRef, () => handleClose(), openRef);
 
 const minDate = computed(() => {
   const tomorrow = new Date();
@@ -122,6 +128,9 @@ function computeExpiresAt(): string {
 }
 
 async function handleSubmit() {
+  if (loading.value) {
+    return;
+  }
   formError.value = "";
   if (!props.share) {
     formError.value = "无效的分享";

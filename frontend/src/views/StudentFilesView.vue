@@ -114,12 +114,16 @@
                 <div class="files-controls__options">
                   <div class="files-controls__search" data-testid="student-files-filter-bar">
                     <input
+                      ref="searchInput"
                       v-model="searchQuery"
                       class="copy-dialog__search"
                       type="text"
                       placeholder="搜索当前资料"
                       data-testid="student-files-search-input"
+                      aria-keyshortcuts="/"
+                      title="按 / 快速搜索，按 Esc 清除"
                       @keyup.enter="applySearch"
+                      @keydown.esc="handleSearchEscape"
                     />
                     <button class="button" type="button" data-testid="student-files-search-submit" @click="applySearch">搜索</button>
                     <button v-if="isSearching" class="button button--ghost" type="button" data-testid="student-files-search-clear" @click="clearSearch">清除筛选</button>
@@ -346,7 +350,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import { api, ApiError, describeFileSearchQuery, type FileItem } from "@/api/client";
 import FilePreviewDialog from "@/components/FilePreviewDialog.vue";
@@ -384,12 +388,15 @@ const previewLoading = ref(false);
 const previewErrorText = ref("");
 const previewTextCache = ref(new Map<number, string>());
 const searchQuery = ref("");
+const searchInput = ref<HTMLInputElement | null>(null);
 const viewMode = ref<StudentFilesViewMode>(defaultStudentFilesViewMode);
 const gridSize = ref<StudentFilesGridSize>(defaultStudentFilesGridSize);
 const filePage = ref(1);
 const filePageSize = ref(defaultStudentFilesPageSize);
 const totalFiles = ref(0);
 const totalFilePages = ref(1);
+let previewRequestToken = 0;
+let loadFilesRequestToken = 0;
 
 const space = computed<StudentFileSpace>(() => (route.name === "student-files-class" ? "class" : "public"));
 const currentPath = computed(() => currentPathFromRoute());
@@ -574,6 +581,7 @@ async function openCardItem(item: FileItem) {
 }
 
 function closePreview() {
+  previewRequestToken += 1;
   previewItem.value = null;
   previewTextContent.value = "";
   previewMarkdownContent.value = "";
@@ -607,6 +615,41 @@ async function clearSearch() {
     query: buildStudentFilesRouteQuery({ q: "", page: 1 }),
   });
 }
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
+}
+
+function handleGlobalSearchShortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  if (event.key === "/" && !isEditableElement(event.target)) {
+    event.preventDefault();
+    searchInput.value?.focus();
+    searchInput.value?.select();
+  }
+}
+
+function handleSearchEscape() {
+  if (searchQuery.value.trim() || activeSearchQuery.value) {
+    void clearSearch();
+    return;
+  }
+  searchInput.value?.blur();
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", handleGlobalSearchShortcut);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleGlobalSearchShortcut);
+});
 
 async function setViewMode(mode: StudentFilesViewMode) {
   if (viewMode.value === mode && parseStudentFilesViewMode(route.query.view) === mode) {
@@ -672,6 +715,7 @@ async function preview(item: FileItem) {
   if (item.kind !== "file") {
     return;
   }
+  const requestToken = ++previewRequestToken;
   const kind = getFilePreviewKind(item);
   previewItem.value = item;
   previewErrorText.value = "";
@@ -699,15 +743,23 @@ async function preview(item: FileItem) {
     }
     const text = await response.text();
     previewTextCache.value.set(item.id, text);
+    if (requestToken !== previewRequestToken || previewItem.value?.id !== item.id) {
+      return;
+    }
     if (kind === "markdown") {
       previewMarkdownContent.value = renderMarkdownPreview(text);
     } else {
       previewTextContent.value = text;
     }
   } catch {
+    if (requestToken !== previewRequestToken || previewItem.value?.id !== item.id) {
+      return;
+    }
     previewErrorText.value = "预览加载失败，请下载后查看。";
   } finally {
-    previewLoading.value = false;
+    if (requestToken === previewRequestToken) {
+      previewLoading.value = false;
+    }
   }
 }
 
@@ -732,6 +784,7 @@ async function previewNext() {
 }
 
 async function loadFiles() {
+  const requestToken = ++loadFilesRequestToken;
   loading.value = true;
   errorText.value = "";
   try {
@@ -750,6 +803,9 @@ async function loadFiles() {
       params.set("q", activeSearchQuery.value);
     }
     const response = await api.studentFiles(params);
+    if (requestToken !== loadFilesRequestToken) {
+      return;
+    }
     files.value = response.items ?? [];
     const pagination = response.pagination;
     filePage.value = pagination?.page ?? filePage.value;
@@ -757,12 +813,17 @@ async function loadFiles() {
     totalFiles.value = pagination?.total ?? files.value.length;
     totalFilePages.value = Math.max(1, pagination?.totalPages ?? Math.ceil(Math.max(totalFiles.value, 1) / filePageSize.value));
   } catch (error) {
+    if (requestToken !== loadFilesRequestToken) {
+      return;
+    }
     errorText.value = error instanceof ApiError ? error.message : "加载资料失败";
     files.value = [];
     totalFiles.value = 0;
     totalFilePages.value = 1;
   } finally {
-    loading.value = false;
+    if (requestToken === loadFilesRequestToken) {
+      loading.value = false;
+    }
   }
 }
 

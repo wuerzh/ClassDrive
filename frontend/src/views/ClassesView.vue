@@ -128,12 +128,21 @@
     </section>
   </section>
 
-  <div v-if="studentDrawerClass" class="class-students-drawer" data-testid="class-students-drawer" role="dialog" aria-modal="true" @click.self="closeStudentsDrawer">
+  <div
+    v-if="studentDrawerClass"
+    ref="studentDrawerRef"
+    class="class-students-drawer"
+    data-testid="class-students-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="class-students-drawer-title"
+    @click.self="closeStudentsDrawer"
+  >
     <section class="class-students-drawer__panel">
       <header class="class-students-drawer__header">
         <div class="class-students-drawer__title-block">
           <div class="class-students-drawer__eyebrow">学生名单</div>
-          <h2 class="class-students-drawer__title">{{ studentDrawerClass.name }}</h2>
+          <h2 id="class-students-drawer-title" class="class-students-drawer__title">{{ studentDrawerClass.name }}</h2>
           <div class="class-students-drawer__meta">
             <span class="classes-management__status" :class="{ 'classes-management__status--active': studentDrawerClass.joinCodeStatus === 'active' }">
               {{ classRegistrationLabel(studentDrawerClass) }}
@@ -160,7 +169,8 @@
     label="班级名称"
     placeholder="输入班级名称"
     confirm-label="创建班级"
-    @cancel="createDialogOpen = false"
+    :loading="classMutationPending"
+    @cancel="closeCreateClassDialog"
     @confirm="createClass"
   />
 
@@ -173,7 +183,8 @@
     :initial-value="editingClass?.name ?? ''"
     placeholder="输入班级名称"
     confirm-label="保存修改"
-    @cancel="editingClass = null"
+    :loading="classMutationPending"
+    @cancel="closeEditClassDialog"
     @confirm="submitClassEdit"
   />
 
@@ -190,12 +201,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import PaginationControls from "@/components/PaginationControls.vue";
 import StudentRosterPanel from "@/components/StudentRosterPanel.vue";
 import TextInputDialog from "@/components/TextInputDialog.vue";
+import { useFocusTrap } from "@/composables/useFocusTrap";
 import { api, ApiError, type ClassItem } from "@/api/client";
 import { useClassesStore } from "@/stores/classes";
 import { useToastStore } from "@/stores/toast";
@@ -222,6 +234,10 @@ const createDialogOpen = ref(false);
 const editingClass = ref<ClassItem | null>(null);
 const pendingDeleteClass = ref<ClassItem | null>(null);
 const studentDrawerClass = ref<ClassItem | null>(null);
+const studentDrawerRef = ref<HTMLElement | null>(null);
+const classMutationPending = ref(false);
+
+useFocusTrap(studentDrawerRef, () => closeStudentsDrawer(), computed(() => studentDrawerClass.value !== null));
 
 function parsePositiveInt(raw: unknown, fallback: number) {
   const parsed = Number(raw);
@@ -348,6 +364,20 @@ function closeStudentsDrawer(): void {
   studentDrawerClass.value = null;
 }
 
+function closeCreateClassDialog(): void {
+  if (classMutationPending.value) {
+    return;
+  }
+  createDialogOpen.value = false;
+}
+
+function closeEditClassDialog(): void {
+  if (classMutationPending.value) {
+    return;
+  }
+  editingClass.value = null;
+}
+
 async function updateClassPageSize(value: number) {
   await replaceClassesRoute({ pageSize: value, page: 1 });
 }
@@ -379,15 +409,35 @@ async function refreshClassSources() {
 }
 
 async function createClass(name: string) {
+  if (classMutationPending.value) {
+    return;
+  }
+  classMutationPending.value = true;
   try {
     const created = await classesStore.create(name);
     createDialogOpen.value = false;
-    listedClasses.value = [...listedClasses.value, created];
-    totalClasses.value += 1;
     toastStore.push("success", "班级已创建");
-    await refreshClassSources();
+    const needsReload = classKeyword.value.trim().length > 0
+      || classPage.value > 1
+      || listedClasses.value.length >= classPageSize.value
+      || classSort.value === "registration-desc"
+      || classSort.value === "registration-asc";
+    if (needsReload) {
+      await loadClassesPage();
+    } else {
+      const nextClasses = [...listedClasses.value, created];
+      nextClasses.sort((left, right) => {
+        const order = left.name.localeCompare(right.name, "zh-CN");
+        return classSort.value === "name-desc" ? -order : order;
+      });
+      listedClasses.value = nextClasses;
+      totalClasses.value += 1;
+      await refreshClassSources();
+    }
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "创建班级失败");
+  } finally {
+    classMutationPending.value = false;
   }
 }
 
@@ -396,17 +446,32 @@ function openEditDialog(item: ClassItem) {
 }
 
 async function submitClassEdit(name: string) {
-  if (!editingClass.value) {
+  if (classMutationPending.value || !editingClass.value) {
     return;
   }
+  classMutationPending.value = true;
   try {
     const updated = await classesStore.update(editingClass.value.id, name);
-    listedClasses.value = listedClasses.value.map((item) => (item.id === updated.id ? updated : item));
     editingClass.value = null;
     toastStore.push("success", "班级已更新");
-    await refreshClassSources();
+    const needsReload = classKeyword.value.trim().length > 0
+      || classSort.value === "registration-desc"
+      || classSort.value === "registration-asc";
+    if (needsReload) {
+      await loadClassesPage();
+    } else {
+      listedClasses.value = listedClasses.value
+        .map((item) => (item.id === updated.id ? updated : item))
+        .sort((left, right) => {
+          const order = left.name.localeCompare(right.name, "zh-CN");
+          return classSort.value === "name-desc" ? -order : order;
+        });
+      await refreshClassSources();
+    }
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "更新班级失败");
+  } finally {
+    classMutationPending.value = false;
   }
 }
 
@@ -424,7 +489,11 @@ async function confirmDeleteClass() {
     totalClasses.value = Math.max(0, totalClasses.value - 1);
     pendingDeleteClass.value = null;
     toastStore.push("success", "班级已删除");
-    await refreshClassSources();
+    if (listedClasses.value.length === 0 && classPage.value > 1) {
+      await replaceClassesRoute({ page: classPage.value - 1 });
+    } else {
+      await refreshClassSources();
+    }
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "删除班级失败");
   }

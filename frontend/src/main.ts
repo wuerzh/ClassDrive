@@ -8,8 +8,11 @@ import { setUnauthorizedHandler } from "@/api/client";
 import { useAuthStore } from "@/stores/auth";
 import { useStudentAuthStore } from "@/stores/student-auth";
 import { useToastStore } from "@/stores/toast";
-import "element-plus/dist/index.css";
+import "element-plus/es/components/config-provider/style/css";
+import "element-plus/es/components/date-picker/style/css";
+import "element-plus/es/components/drawer/style/css";
 import "./styles.css";
+import "./styles-polish.css";
 
 const pinia = createPinia();
 const router = createAppRouter(pinia);

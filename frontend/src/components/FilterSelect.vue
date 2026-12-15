@@ -1,10 +1,12 @@
 <template>
   <div ref="rootRef" class="filter-select" :data-testid="testId">
     <button
+      ref="triggerRef"
       class="filter-select__trigger"
       type="button"
       :data-testid="`${testId}-trigger`"
       :aria-expanded="open"
+      aria-haspopup="listbox"
       @click="toggleOpen"
     >
       <span class="filter-select__value">{{ selectedLabel }}</span>
@@ -19,15 +21,17 @@
         type="text"
         :placeholder="searchPlaceholder"
         :data-testid="`${testId}-search`"
-        @keydown.esc.stop.prevent="closeOpen"
+        @keydown.esc.stop.prevent="closeOpenFromKeyboard"
       />
-      <div class="filter-select__options">
+      <div class="filter-select__options" role="listbox">
         <button
           v-for="option in filteredOptions"
           :key="String(option.value)"
           class="filter-select__option"
           :class="{ 'is-active': option.value === modelValue }"
           type="button"
+          role="option"
+          :aria-selected="option.value === modelValue"
           :data-testid="`${testId}-option-${String(option.value)}`"
           @click="selectOption(option)"
         >
@@ -67,6 +71,7 @@ const emit = defineEmits<{
 const open = ref(false);
 const keyword = ref("");
 const rootRef = ref<HTMLElement | null>(null);
+const triggerRef = ref<HTMLButtonElement | null>(null);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 
 const selectedLabel = computed(() => {
@@ -97,10 +102,16 @@ function closeOpen() {
   keyword.value = "";
 }
 
+function closeOpenFromKeyboard() {
+  closeOpen();
+  triggerRef.value?.focus();
+}
+
 function selectOption(option: FilterSelectOption) {
   emit("update:modelValue", option.value);
   emit("change", option.value);
   closeOpen();
+  triggerRef.value?.focus();
 }
 
 function handleDocumentPointerDown(event: Event) {

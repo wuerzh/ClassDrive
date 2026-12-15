@@ -164,7 +164,10 @@ func (runtime *runtimeHTTPServer) preparePortChange(rawPort string) (server.Prep
 	next := &runtimeHTTPListener{
 		port: port,
 		server: &http.Server{
-			Handler: runtime.handler,
+			Handler:           runtime.handler,
+			ReadHeaderTimeout: 15 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 20,
 		},
 		listener: listener,
 	}

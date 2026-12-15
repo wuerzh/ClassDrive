@@ -14,8 +14,14 @@
             <span class="sidebar__group-label">学习资料</span>
           </header>
           <div class="sidebar__group-items">
-            <RouterLink class="sidebar__link" to="/student/files/public" data-testid="student-nav-public-files">公共资料</RouterLink>
-            <RouterLink class="sidebar__link" to="/student/files/class" data-testid="student-nav-class-files">班级资料</RouterLink>
+            <RouterLink class="sidebar__link" to="/student/files/public" data-testid="student-nav-public-files">
+              <NavIcon name="public" class="sidebar__link-icon" />
+              <span class="sidebar__link-label">公共资料</span>
+            </RouterLink>
+            <RouterLink class="sidebar__link" to="/student/files/class" data-testid="student-nav-class-files">
+              <NavIcon name="library" class="sidebar__link-icon" />
+              <span class="sidebar__link-label">班级资料</span>
+            </RouterLink>
           </div>
         </section>
         <section class="sidebar__group">
@@ -23,7 +29,10 @@
             <span class="sidebar__group-label">作业提交</span>
           </header>
           <div class="sidebar__group-items">
-            <RouterLink class="sidebar__link" to="/student/assignments" data-testid="student-nav-assignments">我的作业</RouterLink>
+            <RouterLink class="sidebar__link" to="/student/assignments" data-testid="student-nav-assignments">
+              <NavIcon name="student-assignments" class="sidebar__link-icon" />
+              <span class="sidebar__link-label">我的作业</span>
+            </RouterLink>
           </div>
         </section>
       </nav>
@@ -33,7 +42,7 @@
             target="_blank"
             rel="noopener noreferrer"
             data-testid="app-author-link"
-          >wuerzh</a> | Ver: 1.9</span>
+          >wuerzh</a> | Ver: 1.10</span>
         <span>WX/QQ: 709868663</span>
       </footer>
     </aside>
@@ -53,16 +62,31 @@
           <div class="topbar__context" data-testid="student-topbar-context">{{ pageTitle }}</div>
         </div>
         <div class="topbar__actions student-shell__actions">
-          <span class="topbar__user student-shell__user">
-            {{ studentIdentity }}
-          </span>
+          <button
+            class="button button--ghost topbar__command-trigger student-shell__command-trigger"
+            type="button"
+            data-testid="student-command-palette-open"
+            aria-label="打开快捷命令"
+            @click="openCommandPalette"
+          >
+            <NavIcon name="search" class="topbar__command-icon" />
+            <span class="topbar__command-label">快捷命令</span>
+            <kbd class="topbar__kbd">Ctrl K</kbd>
+          </button>
+          <div class="topbar__user-chip student-shell__user-chip">
+            <span class="topbar__avatar" aria-hidden="true">{{ avatarInitial }}</span>
+            <span class="topbar__user student-shell__user">
+              {{ studentIdentity }}
+            </span>
+          </div>
           <button
             class="button button--ghost topbar__theme-toggle"
             type="button"
             data-testid="student-theme-toggle"
             @click="toggleTheme"
           >
-            {{ currentTheme === "dark" ? "浅色" : "深色" }}
+            <NavIcon name="theme" class="topbar__button-icon" />
+            <span>{{ currentTheme === "dark" ? "浅色" : "深色" }}</span>
           </button>
           <button class="button button--ghost" type="button" data-testid="student-logout-submit" @click="submitLogout">退出登录</button>
         </div>
@@ -79,6 +103,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
+import NavIcon from "@/components/NavIcon.vue";
 import { useStudentAuthStore } from "@/stores/student-auth";
 import { useTheme } from "@/utils/theme";
 
@@ -95,6 +120,14 @@ const studentIdentity = computed(() => {
   }
   return `${user.studentNo} · ${user.displayName} · ${user.className}`;
 });
+const avatarInitial = computed(() => {
+  const name = (studentAuthStore.user?.displayName ?? "").trim();
+  return name ? name.slice(0, 1).toUpperCase() : "学";
+});
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("classdrive:open-command-palette"));
+}
 
 async function submitLogout() {
   await studentAuthStore.logout();
@@ -171,6 +204,7 @@ async function submitLogout() {
     border-radius: 10px;
     white-space: nowrap;
     font-size: 0.86rem;
+    gap: 0.35rem;
   }
 
   .student-shell__sidebar .sidebar__link:hover {
@@ -248,6 +282,12 @@ async function submitLogout() {
     padding: 0.5rem;
   }
 
+  .student-shell__command-trigger,
+  .topbar__command-label,
+  .topbar__kbd {
+    display: none;
+  }
+
   .student-shell__sidebar {
     gap: 0.5rem;
   }
@@ -271,6 +311,11 @@ async function submitLogout() {
   .student-shell__user {
     grid-column: 1 / -1;
     max-width: 100%;
+    min-width: 0;
+  }
+
+  .student-shell__user-chip {
+    grid-column: 1 / -1;
     min-width: 0;
   }
 }

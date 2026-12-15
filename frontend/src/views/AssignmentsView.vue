@@ -133,6 +133,7 @@
                     v-if="assignment.status === 'draft'"
                     class="button button--success"
                     type="button"
+                    :disabled="isStatusUpdating(assignment.id)"
                     :data-testid="`assignment-publish-${assignment.id}`"
                     @click.stop="publishAssignment(assignment)"
                   >
@@ -142,6 +143,7 @@
                     v-else
                     class="button button--warning"
                     type="button"
+                    :disabled="isStatusUpdating(assignment.id)"
                     :data-testid="`assignment-unpublish-${assignment.id}`"
                     @click.stop="unpublishAssignment(assignment)"
                   >
@@ -170,14 +172,28 @@
     </section>
   </section>
 
-  <div v-if="createDialogOpen" class="copy-dialog-backdrop" @click.self="closeCreateDialog">
+  <div
+    v-if="createDialogOpen"
+    ref="createDialogRef"
+    class="copy-dialog-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="assignment-create-dialog-title"
+    @click.self="closeCreateDialog"
+  >
     <section class="copy-dialog assignments-page__dialog" data-testid="assignment-create-dialog">
       <div class="copy-dialog__header">
         <div>
           <div class="copy-dialog__eyebrow">作业创建</div>
-          <h3 class="copy-dialog__title">新建作业</h3>
+          <h3 id="assignment-create-dialog-title" class="copy-dialog__title">新建作业</h3>
         </div>
-        <button class="button button--ghost" type="button" data-testid="assignment-create-cancel-top" @click="closeCreateDialog">
+        <button
+          class="button button--ghost"
+          type="button"
+          :disabled="creatingAssignment"
+          data-testid="assignment-create-cancel-top"
+          @click="closeCreateDialog"
+        >
           关闭
         </button>
       </div>
@@ -280,6 +296,7 @@
           <button
             class="button button--primary assignments-page__create-submit"
             type="button"
+            :disabled="creatingAssignment"
             data-testid="assignment-create-submit"
             @click="createAssignment(false)"
           >
@@ -290,14 +307,28 @@
     </section>
   </div>
 
-  <div v-if="copyDialogAssignment" class="copy-dialog-backdrop" @click.self="closeAssignmentCopyDialog">
+  <div
+    v-if="copyDialogAssignment"
+    ref="copyDialogRef"
+    class="copy-dialog-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="assignment-copy-dialog-title"
+    @click.self="closeAssignmentCopyDialog"
+  >
     <section class="copy-dialog assignments-page__copy-dialog" data-testid="assignment-copy-dialog">
       <div class="copy-dialog__header">
         <div>
           <div class="copy-dialog__eyebrow">作业复用</div>
-          <h3 class="copy-dialog__title">复制作业</h3>
+          <h3 id="assignment-copy-dialog-title" class="copy-dialog__title">复制作业</h3>
         </div>
-        <button class="button button--ghost" type="button" data-testid="assignment-copy-close" @click="closeAssignmentCopyDialog">
+        <button
+          class="button button--ghost"
+          type="button"
+          :disabled="copyingAssignment"
+          data-testid="assignment-copy-close"
+          @click="closeAssignmentCopyDialog"
+        >
           关闭
         </button>
       </div>
@@ -333,20 +364,28 @@
       </div>
 
       <div class="copy-dialog__actions">
-        <button class="button" type="button" @click="closeAssignmentCopyDialog">取消</button>
-        <button class="button button--primary" type="button" data-testid="assignment-copy-submit" @click="copyAssignment">
+        <button class="button" type="button" :disabled="copyingAssignment" @click="closeAssignmentCopyDialog">取消</button>
+        <button class="button button--primary" type="button" :disabled="copyingAssignment" data-testid="assignment-copy-submit" @click="copyAssignment">
           创建副本
         </button>
       </div>
     </section>
   </div>
 
-  <div v-if="missingStatsOpen" class="copy-dialog-backdrop" @click.self="closeMissingStatsDialog">
+  <div
+    v-if="missingStatsOpen"
+    ref="missingStatsDialogRef"
+    class="copy-dialog-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="assignment-missing-dialog-title"
+    @click.self="closeMissingStatsDialog"
+  >
     <section class="copy-dialog assignments-page__dialog" data-testid="assignment-missing-dialog">
       <div class="copy-dialog__header">
         <div>
           <div class="copy-dialog__eyebrow">作业统计</div>
-          <h3 class="copy-dialog__title">{{ currentClass ? `${currentClass.name} · 作业统计` : "作业统计" }}</h3>
+          <h3 id="assignment-missing-dialog-title" class="copy-dialog__title">{{ currentClass ? `${currentClass.name} · 作业统计` : "作业统计" }}</h3>
         </div>
         <button class="button button--ghost" type="button" data-testid="assignment-missing-close" @click="closeMissingStatsDialog">
           关闭
@@ -476,12 +515,20 @@
     </section>
   </div>
 
-  <div v-if="submissionDownloadOpen" class="copy-dialog-backdrop" @click.self="closeSubmissionDownloadDialog">
+  <div
+    v-if="submissionDownloadOpen"
+    ref="submissionDownloadDialogRef"
+    class="copy-dialog-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="assignment-submissions-download-dialog-title"
+    @click.self="closeSubmissionDownloadDialog"
+  >
     <section class="copy-dialog assignments-page__dialog" data-testid="assignment-submissions-download-dialog">
       <div class="copy-dialog__header">
         <div>
           <div class="copy-dialog__eyebrow">提交下载</div>
-          <h3 class="copy-dialog__title">{{ currentClass ? `${currentClass.name} · 作业提交包` : "作业提交包" }}</h3>
+          <h3 id="assignment-submissions-download-dialog-title" class="copy-dialog__title">{{ currentClass ? `${currentClass.name} · 作业提交包` : "作业提交包" }}</h3>
         </div>
         <button class="button button--ghost" type="button" data-testid="assignment-submissions-download-close" @click="closeSubmissionDownloadDialog">
           关闭
@@ -550,11 +597,12 @@
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
 import { computed, ref, watch } from "vue";
-import { ElDatePicker } from "element-plus";
+import { ElDatePicker } from "element-plus/es/components/date-picker/index";
 import { RouterLink, useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import FilterSelect, { type FilterSelectOption } from "@/components/FilterSelect.vue";
 import PaginationControls from "@/components/PaginationControls.vue";
 import StatusPill from "@/components/StatusPill.vue";
+import { useFocusTrap } from "@/composables/useFocusTrap";
 import { api, ApiError, type AssignmentItem, type AssignmentSubmissionMode, type AssignmentSubmissionTypeCategory } from "@/api/client";
 import { useAssignmentsStore } from "@/stores/assignments";
 import { useClassesStore } from "@/stores/classes";
@@ -607,9 +655,15 @@ const assignmentSubmissionMode = ref<AssignmentSubmissionMode>("any");
 const assignmentSubmissionTypeCategory = ref<AssignmentSubmissionTypeCategory>("mixed");
 const assignmentMinFileCount = ref(1);
 const createDialogOpen = ref(false);
+const createDialogRef = ref<HTMLElement | null>(null);
 const copyDialogAssignment = ref<AssignmentItem | null>(null);
+const copyDialogRef = ref<HTMLElement | null>(null);
 const copyTargetClassId = ref<number | null>(null);
 const copyStatus = ref<AssignmentStatus>("draft");
+const creatingAssignment = ref(false);
+const copyingAssignment = ref(false);
+const updatingStatusIds = ref<number[]>([]);
+const missingStatsDialogRef = ref<HTMLElement | null>(null);
 const missingStatsOpen = ref(false);
 const missingStatsLoading = ref(false);
 const assignmentStatsSortColumn = ref<AssignmentStatsSortColumn>("missingCount");
@@ -622,7 +676,14 @@ const missingStatsAssignmentTotal = ref(0);
 const missingStatsSubmittedSlots = ref(0);
 const missingStatsMissingSlots = ref(0);
 const submissionDownloadOpen = ref(false);
+const submissionDownloadDialogRef = ref<HTMLElement | null>(null);
 const selectedSubmissionDownloadAssignmentIds = ref<number[]>([]);
+let missingStatsRequestToken = 0;
+
+useFocusTrap(createDialogRef, () => closeCreateDialog(), createDialogOpen);
+useFocusTrap(copyDialogRef, () => closeAssignmentCopyDialog(), computed(() => copyDialogAssignment.value !== null));
+useFocusTrap(missingStatsDialogRef, () => closeMissingStatsDialog(), missingStatsOpen);
+useFocusTrap(submissionDownloadDialogRef, () => closeSubmissionDownloadDialog(), submissionDownloadOpen);
 
 const currentClassId = computed(() => {
   const parsed = Number(route.params.classId);
@@ -981,6 +1042,9 @@ function resetCreateDialogFields() {
 }
 
 function closeCreateDialog() {
+  if (creatingAssignment.value) {
+    return;
+  }
   createDialogOpen.value = false;
   resetCreateDialogFields();
 }
@@ -992,25 +1056,46 @@ function openAssignmentCopyDialog(assignment: AssignmentItem) {
 }
 
 function closeAssignmentCopyDialog() {
+  if (copyingAssignment.value) {
+    return;
+  }
   copyDialogAssignment.value = null;
   copyTargetClassId.value = null;
   copyStatus.value = "draft";
 }
 
-async function loadMatchingAssignments() {
+async function loadMatchingAssignments(): Promise<boolean> {
   if (!selectedClassId.value) {
     matchingAssignments.value = [];
-    return;
+    return true;
   }
-  matchingAssignments.value = await loadAllMatchingAssignments();
+  try {
+    matchingAssignments.value = await loadAllMatchingAssignments();
+    return true;
+  } catch (error) {
+    matchingAssignments.value = [];
+    toastStore.push("error", error instanceof ApiError ? error.message : "加载作业列表失败");
+    return false;
+  }
 }
 
 async function openMissingStatsDialog() {
   missingStatsOpen.value = true;
   resetAssignmentStatsSort();
-  await loadMatchingAssignments();
-  selectAllMissingAssignmentsWithoutLoad();
   missingStatsPage.value = 1;
+  selectedMissingAssignmentIds.value = [];
+  missingStatsRows.value = [];
+  missingStatsRosterTotal.value = 0;
+  missingStatsAssignmentTotal.value = 0;
+  missingStatsSubmittedSlots.value = 0;
+  missingStatsMissingSlots.value = 0;
+  missingStatsLoading.value = true;
+  const loaded = await loadMatchingAssignments();
+  if (!loaded) {
+    missingStatsLoading.value = false;
+    return;
+  }
+  selectAllMissingAssignmentsWithoutLoad();
   await loadMissingStats();
 }
 
@@ -1020,8 +1105,10 @@ function closeMissingStatsDialog() {
 
 async function openSubmissionDownloadDialog() {
   submissionDownloadOpen.value = true;
-  await loadMatchingAssignments();
-  selectedSubmissionDownloadAssignmentIds.value = matchingAssignments.value.map((assignment) => assignment.id);
+  const loaded = await loadMatchingAssignments();
+  selectedSubmissionDownloadAssignmentIds.value = loaded
+    ? matchingAssignments.value.map((assignment) => assignment.id)
+    : [];
 }
 
 function closeSubmissionDownloadDialog() {
@@ -1138,20 +1225,14 @@ function guardSelectedSubmissionDownload(event: MouseEvent) {
 }
 
 async function loadMissingStats() {
-  if (!selectedClassId.value) {
+  const requestToken = ++missingStatsRequestToken;
+  if (!selectedClassId.value || selectedMissingAssignmentIds.value.length === 0) {
     missingStatsRows.value = [];
     missingStatsRosterTotal.value = 0;
     missingStatsAssignmentTotal.value = 0;
     missingStatsSubmittedSlots.value = 0;
     missingStatsMissingSlots.value = 0;
-    return;
-  }
-  if (selectedMissingAssignmentIds.value.length === 0) {
-    missingStatsRows.value = [];
-    missingStatsRosterTotal.value = 0;
-    missingStatsAssignmentTotal.value = 0;
-    missingStatsSubmittedSlots.value = 0;
-    missingStatsMissingSlots.value = 0;
+    missingStatsLoading.value = false;
     return;
   }
   missingStatsLoading.value = true;
@@ -1160,6 +1241,9 @@ async function loadMissingStats() {
       classId: selectedClassId.value,
       assignmentIds: selectedMissingAssignmentIds.value,
     });
+    if (requestToken !== missingStatsRequestToken) {
+      return;
+    }
     missingStatsRosterTotal.value = statistics.rosterTotal;
     missingStatsAssignmentTotal.value = statistics.assignmentTotal;
     missingStatsSubmittedSlots.value = statistics.submittedTotal;
@@ -1170,6 +1254,9 @@ async function loadMissingStats() {
       missingStatsPage.value = missingStatsTotalPages.value;
     }
   } catch (error) {
+    if (requestToken !== missingStatsRequestToken) {
+      return;
+    }
     toastStore.push("error", error instanceof ApiError ? error.message : "统计未交名单失败");
     missingStatsRows.value = [];
     missingStatsRosterTotal.value = 0;
@@ -1177,7 +1264,9 @@ async function loadMissingStats() {
     missingStatsSubmittedSlots.value = 0;
     missingStatsMissingSlots.value = 0;
   } finally {
-    missingStatsLoading.value = false;
+    if (requestToken === missingStatsRequestToken) {
+      missingStatsLoading.value = false;
+    }
   }
 }
 
@@ -1185,7 +1274,21 @@ async function openAssignmentDetail(assignment: AssignmentItem) {
   await router.push(`/assignments/classes/${assignment.classId}/${assignment.id}`);
 }
 
+function shouldReloadAfterListMutation(): boolean {
+  return assignmentKeyword.value.trim().length > 0
+    || assignmentPage.value > 1
+    || pageAssignments.value.length >= assignmentPageSize.value
+    || assignmentSort.value !== defaultAssignmentSort;
+}
+
+function isStatusUpdating(assignmentId: number): boolean {
+  return updatingStatusIds.value.includes(assignmentId);
+}
+
 async function createAssignment(openDetail = false) {
+  if (creatingAssignment.value) {
+    return;
+  }
   if (!selectedClassId.value) {
     toastStore.push("error", "请先选择班级");
     return;
@@ -1199,6 +1302,7 @@ async function createAssignment(openDetail = false) {
     toastStore.push("error", "最少文件数需在 1 到 500 之间");
     return;
   }
+  creatingAssignment.value = true;
   try {
     const created = await assignmentsStore.create({
       classId: selectedClassId.value,
@@ -1212,15 +1316,21 @@ async function createAssignment(openDetail = false) {
     });
     resetCreateDialogFields();
     createDialogOpen.value = false;
-    pageAssignments.value = [created, ...pageAssignments.value];
-    matchingAssignments.value = [created, ...matchingAssignments.value];
-    totalAssignments.value += 1;
+    if (shouldReloadAfterListMutation()) {
+      await loadAssignmentsPage();
+    } else {
+      pageAssignments.value = [created, ...pageAssignments.value];
+      matchingAssignments.value = [created, ...matchingAssignments.value];
+      totalAssignments.value += 1;
+    }
     toastStore.push("success", "作业已创建");
     if (openDetail) {
       await router.push(`/assignments/classes/${created.classId}/${created.id}`);
     }
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "创建作业失败");
+  } finally {
+    creatingAssignment.value = false;
   }
 }
 
@@ -1233,6 +1343,10 @@ async function unpublishAssignment(assignment: AssignmentItem) {
 }
 
 async function updateAssignmentStatus(assignment: AssignmentItem, status: AssignmentStatus) {
+  if (isStatusUpdating(assignment.id)) {
+    return;
+  }
+  updatingStatusIds.value = [...updatingStatusIds.value, assignment.id];
   try {
     const updated = await api.updateAssignment({
       assignmentId: assignment.id,
@@ -1249,16 +1363,22 @@ async function updateAssignmentStatus(assignment: AssignmentItem, status: Assign
     toastStore.push("success", status === "published" ? "作业已发布" : "作业已取消发布");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : status === "published" ? "发布作业失败" : "取消发布失败");
+  } finally {
+    updatingStatusIds.value = updatingStatusIds.value.filter((id) => id !== assignment.id);
   }
 }
 
 async function copyAssignment() {
+  if (copyingAssignment.value) {
+    return;
+  }
   const source = copyDialogAssignment.value;
   const targetClassId = copyTargetClassId.value;
   if (!source || !targetClassId) {
     toastStore.push("error", "请选择目标班级");
     return;
   }
+  copyingAssignment.value = true;
   try {
     const created = await assignmentsStore.create({
       classId: targetClassId,
@@ -1271,14 +1391,22 @@ async function copyAssignment() {
       minFileCount: source.minFileCount,
     });
     if (targetClassId === selectedClassId.value) {
-      pageAssignments.value = [created, ...pageAssignments.value];
-      matchingAssignments.value = [created, ...matchingAssignments.value];
-      totalAssignments.value += 1;
+      if (shouldReloadAfterListMutation()) {
+        await loadAssignmentsPage();
+      } else {
+        pageAssignments.value = [created, ...pageAssignments.value];
+        matchingAssignments.value = [created, ...matchingAssignments.value];
+        totalAssignments.value += 1;
+      }
     }
-    closeAssignmentCopyDialog();
+    copyDialogAssignment.value = null;
+    copyTargetClassId.value = null;
+    copyStatus.value = "draft";
     toastStore.push("success", "复制作业已创建");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "复制作业失败");
+  } finally {
+    copyingAssignment.value = false;
   }
 }
 

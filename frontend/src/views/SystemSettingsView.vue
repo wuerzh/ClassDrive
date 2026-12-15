@@ -65,7 +65,7 @@
       <p v-if="formError" class="form-error" data-testid="system-settings-error">{{ formError }}</p>
 
       <div class="settings-actions">
-        <button class="button button--primary" type="button" data-testid="system-settings-save" @click="saveSettings">
+        <button class="button button--primary" type="button" :disabled="savingSettings" data-testid="system-settings-save" @click="saveSettings">
           保存系统设置
         </button>
       </div>
@@ -91,6 +91,7 @@ const serverPort = ref("80");
 const singleAccountLoginEnabled = ref(true);
 const defaultShareExpiresDays = ref(7);
 const formError = ref("");
+const savingSettings = ref(false);
 
 const accessUrl = computed(() => {
   const settings = systemSettingsStore.settings;
@@ -134,6 +135,9 @@ async function loadSettings() {
 }
 
 async function saveSettings() {
+  if (savingSettings.value) {
+    return;
+  }
   formError.value = validatePort(serverPort.value);
   if (formError.value) {
     return;
@@ -143,6 +147,7 @@ async function saveSettings() {
   if (formError.value) {
     return;
   }
+  savingSettings.value = true;
   try {
     await systemSettingsStore.save({
       uploadPanelEnabled: systemSettingsStore.settings?.uploadPanelEnabled ?? true,
@@ -154,6 +159,8 @@ async function saveSettings() {
     toastStore.push("success", "系统设置已保存，端口已立即生效");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "保存系统设置失败");
+  } finally {
+    savingSettings.value = false;
   }
 }
 

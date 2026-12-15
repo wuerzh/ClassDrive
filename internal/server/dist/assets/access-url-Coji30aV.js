@@ -1,0 +1,1 @@
+function i(t){return t==="https:"||t==="https"?"https":"http"}function l(t,e,c){const n=t.trim()||"127.0.0.1",o=e.trim(),r=i(typeof window>"u"?void 0:window.location.protocol);return!o||o===(r==="https"?"443":"80")?`${r}://${n}/`:`${r}://${n}:${o}/`}export{l as f};

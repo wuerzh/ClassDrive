@@ -76,6 +76,9 @@ const errorText = ref("");
 const submitting = ref(false);
 
 async function submitPasswordChange() {
+  if (submitting.value) {
+    return;
+  }
   errorText.value = "";
   if (newPassword.value !== confirmPassword.value) {
     errorText.value = "两次输入的新密码不一致";

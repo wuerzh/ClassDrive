@@ -31,7 +31,7 @@
         </select>
       </label>
       <div class="settings-actions">
-        <button class="button button--primary" type="button" data-testid="teacher-create-submit" @click="createTeacherUser">
+        <button class="button button--primary" type="button" :disabled="creatingTeacher" data-testid="teacher-create-submit" @click="createTeacherUser">
           创建老师账号
         </button>
       </div>
@@ -81,6 +81,7 @@
 
   <div
     v-if="detailTeacherId"
+    ref="detailDialogRef"
     class="copy-dialog-backdrop"
     data-testid="teacher-detail-dialog"
     @click.self="closeTeacherDetail"
@@ -100,10 +101,11 @@
 
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import SectionIntro from "@/components/SectionIntro.vue";
 import StatusPill from "@/components/StatusPill.vue";
 import TeacherUserDetailView from "@/views/TeacherUserDetailView.vue";
+import { useFocusTrap } from "@/composables/useFocusTrap";
 import { ApiError } from "@/api/client";
 import { useTeacherUsersStore } from "@/stores/teacher-users";
 import { useToastStore } from "@/stores/toast";
@@ -118,12 +120,20 @@ const displayName = ref("");
 const password = ref("");
 const role = ref<"owner" | "staff">("staff");
 const detailTeacherId = ref<number | null>(null);
+const detailDialogRef = ref<HTMLElement | null>(null);
+const creatingTeacher = ref(false);
+
+useFocusTrap(detailDialogRef, () => closeTeacherDetail(), computed(() => detailTeacherId.value !== null));
 
 async function loadTeachers() {
   await teacherUsersStore.load();
 }
 
 async function createTeacherUser() {
+  if (creatingTeacher.value) {
+    return;
+  }
+  creatingTeacher.value = true;
   try {
     await teacherUsersStore.create({
       username: username.value.trim(),
@@ -138,6 +148,8 @@ async function createTeacherUser() {
     toastStore.push("success", "老师账号已创建");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "创建老师账号失败");
+  } finally {
+    creatingTeacher.value = false;
   }
 }
 

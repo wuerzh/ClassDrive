@@ -8240,7 +8240,7 @@ func TestLegacyShareEndpointsAreUnavailable(t *testing.T) {
 	}
 }
 
-func TestFrontendShareRouteReturnsNotFound(t *testing.T) {
+func TestFrontendShareRouteServesShareView(t *testing.T) {
 	t.Parallel()
 
 	_, app := newTestServer(t)
@@ -8249,8 +8249,11 @@ func TestFrontendShareRouteReturnsNotFound(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/share/example-token", nil)
 	app.ServeHTTP(recorder, request)
 
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("expected retired route 404, got %d: %s", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected share route 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "<div id=\"app\">") {
+		t.Fatalf("expected share route to serve the frontend index")
 	}
 }
 

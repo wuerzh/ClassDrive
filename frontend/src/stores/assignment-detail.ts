@@ -118,6 +118,8 @@ export const useAssignmentDetailStore = defineStore("assignment-detail", {
     submissionsLoading: false,
     currentClassId: null as number | null,
     currentAssignmentId: null as number | null,
+    pageRequestSequence: 0,
+    submissionsRequestSequence: 0,
   }),
   getters: {
     visibleSubmissions: (state) => state.submissions,
@@ -253,27 +255,46 @@ export const useAssignmentDetailStore = defineStore("assignment-detail", {
       }
     },
     async loadSubmissions(classId: number, assignmentId: number, options: Partial<AssignmentSubmissionListQueryOptions> = {}) {
+      const requestSequence = ++this.submissionsRequestSequence;
       this.submissionsLoading = true;
       try {
         const response = await api.assignmentSubmissions(assignmentId, {
           ...options,
           classId,
         });
+        if (requestSequence !== this.submissionsRequestSequence) {
+          return this.submissions;
+        }
         this.setSubmissions(response.submissions ?? [], response.pagination);
         return this.submissions;
       } finally {
-        this.submissionsLoading = false;
+        if (requestSequence === this.submissionsRequestSequence) {
+          this.submissionsLoading = false;
+        }
       }
     },
     async loadPage(classId: number, assignmentId: number, submissionOptions: Partial<AssignmentSubmissionListQueryOptions> = {}) {
+      const requestSequence = ++this.pageRequestSequence;
       this.loading = true;
       this.currentClassId = classId;
       this.currentAssignmentId = assignmentId;
       try {
         await this.loadAssignment(classId, assignmentId);
+        if (requestSequence !== this.pageRequestSequence) {
+          return null;
+        }
         await this.loadAttachments(classId, assignmentId);
+        if (requestSequence !== this.pageRequestSequence) {
+          return null;
+        }
         await this.loadSubmissions(classId, assignmentId, submissionOptions);
+        if (requestSequence !== this.pageRequestSequence) {
+          return null;
+        }
       } catch (error) {
+        if (requestSequence !== this.pageRequestSequence) {
+          return null;
+        }
         if (error instanceof ApiError && error.status === 404) {
           this.assignment = null;
           this.attachments = [];
@@ -286,7 +307,9 @@ export const useAssignmentDetailStore = defineStore("assignment-detail", {
         }
         throw error;
       } finally {
-        this.loading = false;
+        if (requestSequence === this.pageRequestSequence) {
+          this.loading = false;
+        }
       }
       return this.assignment;
     },
@@ -334,12 +357,21 @@ export const useAssignmentDetailStore = defineStore("assignment-detail", {
       reviewStatus: "pending" | "reviewed";
       teacherComment: string;
     }) {
+      const previousDraft = this.submissionReviewDrafts[payload.submissionId];
+      const draftSnapshot = previousDraft ? { ...previousDraft } : null;
       const updated = await api.reviewAssignmentSubmission(payload);
       this.submissions = this.submissions.map((item) => (item.id === payload.submissionId ? cloneSubmission(updated) : item));
-      this.submissionReviewDrafts[payload.submissionId] = {
-        reviewStatus: updated.reviewStatus,
-        teacherComment: updated.teacherCommentSummary,
-      };
+      const currentDraft = this.submissionReviewDrafts[payload.submissionId];
+      const draftUnchanged = !draftSnapshot
+        || !currentDraft
+        || (currentDraft.reviewStatus === draftSnapshot.reviewStatus
+          && currentDraft.teacherComment === draftSnapshot.teacherComment);
+      if (draftUnchanged) {
+        this.submissionReviewDrafts[payload.submissionId] = {
+          reviewStatus: updated.reviewStatus,
+          teacherComment: updated.teacherCommentSummary,
+        };
+      }
       return updated;
     },
   },

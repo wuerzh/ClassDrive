@@ -123,12 +123,16 @@
               <div class="files-controls__options">
                 <div class="files-controls__search" data-testid="files-filter-bar">
                   <input
+                    ref="searchInput"
                     v-model="searchQuery"
                     class="copy-dialog__search"
                     type="text"
                     placeholder="搜索当前资料"
                     data-testid="files-search-input"
+                    aria-keyshortcuts="/"
+                    title="按 / 快速搜索，按 Esc 清除"
                     @keyup.enter="applySearch"
+                    @keydown.esc="handleSearchEscape"
                   />
                   <button class="button" type="button" data-testid="files-search-submit" @click="applySearch">搜索</button>
                   <button v-if="isSearching" class="button button--ghost" type="button" data-testid="files-search-clear" @click="clearSearch">清除筛选</button>
@@ -449,14 +453,22 @@
 
     </section>
 
-    <div v-if="copyDialogEntry" class="copy-dialog-backdrop" @click.self="closeCopyDialog">
+    <div
+      v-if="copyDialogEntry"
+      ref="copyDialogRef"
+      class="copy-dialog-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="copy-dialog-title"
+      @click.self="closeCopyDialog"
+    >
       <section class="copy-dialog" data-testid="copy-dialog">
         <div class="copy-dialog__header">
           <div>
             <div class="copy-dialog__eyebrow">{{ copyDialogEyebrow }}</div>
-            <h3 class="copy-dialog__title">{{ copyDialogTitle }}</h3>
+            <h3 id="copy-dialog-title" class="copy-dialog__title">{{ copyDialogTitle }}</h3>
           </div>
-          <button class="button button--ghost" type="button" @click="closeCopyDialog">关闭</button>
+          <button class="button button--ghost" type="button" :disabled="copySubmitting" @click="closeCopyDialog">关闭</button>
         </div>
 
         <div class="copy-dialog__summary copy-dialog__summary-card" data-testid="target-dialog-summary">
@@ -579,10 +591,12 @@
                 type="text"
                 placeholder="新建目标目录"
                 data-testid="copy-create-folder-input"
+                @keyup.enter="createCopyTargetFolder"
               />
               <button
                 class="button"
                 type="button"
+                :disabled="copyFolderCreating"
                 data-testid="copy-create-folder-submit"
                 @click="createCopyTargetFolder"
               >
@@ -610,18 +624,27 @@
         </div>
 
         <div class="copy-dialog__actions">
-          <button class="button" type="button" @click="closeCopyDialog">取消</button>
-          <button class="button button--primary" type="button" data-testid="copy-submit" @click="submitCopy">{{ copyDialogSubmitLabel }}</button>
+          <button class="button" type="button" :disabled="copySubmitting" @click="closeCopyDialog">取消</button>
+          <button class="button button--primary" type="button" :disabled="copySubmitting" data-testid="copy-submit" @click="submitCopy">{{ copyDialogSubmitLabel }}</button>
         </div>
       </section>
     </div>
 
-    <div v-if="uploadDialogOpen" class="copy-dialog-backdrop" data-testid="upload-dialog-backdrop" @click.self="closeUploadDialog">
+    <div
+      v-if="uploadDialogOpen"
+      ref="uploadDialogRef"
+      class="copy-dialog-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="upload-dialog-title"
+      data-testid="upload-dialog-backdrop"
+      @click.self="closeUploadDialog"
+    >
       <section class="copy-dialog files-upload-dialog" data-testid="upload-dialog">
         <div class="copy-dialog__header">
           <div>
             <div class="copy-dialog__eyebrow">上传资料</div>
-            <h3 class="copy-dialog__title">选择上传方式</h3>
+            <h3 id="upload-dialog-title" class="copy-dialog__title">选择上传方式</h3>
           </div>
           <button class="button button--ghost" type="button" data-testid="upload-dialog-close" @click="closeUploadDialog">关闭</button>
         </div>
@@ -736,6 +759,7 @@ import ShareManageDialog from "@/components/ShareManageDialog.vue";
 import PaginationControls from "@/components/PaginationControls.vue";
 import ResourceList from "@/components/ResourceList.vue";
 import TextInputDialog from "@/components/TextInputDialog.vue";
+import { useFocusTrap } from "@/composables/useFocusTrap";
 import { useRecentCopyTargetsStore, type RecentCopyTarget } from "@/stores/recent-copy-targets";
 import { useToastStore } from "@/stores/toast";
 import { useUploadStore } from "@/stores/upload";
@@ -801,6 +825,7 @@ const uploadDialogOpen = ref(false);
 const isDraggingUpload = ref(false);
 const uploadDragDepth = ref(0);
 const searchQuery = ref("");
+const searchInput = ref<HTMLInputElement | null>(null);
 const sortMode = ref<FilesSortMode>(defaultFilesSortMode);
 const viewMode = ref<"list" | "grid">(defaultFilesViewMode);
 const gridSize = ref<FilesGridSize>(defaultFilesGridSize);
@@ -819,10 +844,15 @@ const copyTargetSpace = ref<FileSpace>("public");
 const copyTargetClassId = ref<number | null>(null);
 const copyTargetPath = ref("/");
 const copyTargetFolders = ref<FileItem[]>([]);
+const copyCurrentFolders = ref<FileItem[]>([]);
 const copyLoading = ref(false);
 const copyErrorText = ref("");
 const copySearch = ref("");
 const copyCreateFolderName = ref("");
+const copySubmitting = ref(false);
+const copyFolderCreating = ref(false);
+const copyDialogRef = ref<HTMLElement | null>(null);
+const uploadDialogRef = ref<HTMLElement | null>(null);
 const copyDialogEntry = computed(() => targetDialogEntries.value[0] ?? null);
 const previewItem = ref<FileItem | null>(null);
 const previewTextContent = ref("");
@@ -838,8 +868,15 @@ const editorErrorText = ref("");
 const confirmDialogState = ref<ConfirmDialogState | null>(null);
 const textInputDialogState = ref<TextInputDialogState | null>(null);
 let editorRequestToken = 0;
+let previewRequestToken = 0;
+let loadFilesRequestToken = 0;
+let copyLoadRequestToken = 0;
 let routeNavigationApproved = false;
 const previewTextCache = new Map<number, string>();
+
+const copyDialogOpenRef = computed(() => copyDialogEntry.value !== null);
+useFocusTrap(copyDialogRef, () => closeCopyDialog(), copyDialogOpenRef);
+useFocusTrap(uploadDialogRef, () => closeUploadDialog(), uploadDialogOpen);
 const selectedItems = computed(() => {
   const selectedIdSet = new Set(selectedEntryIds.value);
   return items.value.filter((item) => selectedIdSet.has(item.id));
@@ -1249,6 +1286,7 @@ function startDownloadUrl(downloadUrl: string | null): void {
 }
 
 async function loadFiles() {
+  const requestToken = ++loadFilesRequestToken;
   errorText.value = "";
   try {
     const routeSearchQuery = typeof route.query.q === "string" ? route.query.q.trim() : "";
@@ -1262,6 +1300,9 @@ async function loadFiles() {
 
     if (isClassSpace.value) {
       await ensureClassesLoaded();
+      if (requestToken !== loadFilesRequestToken) {
+        return;
+      }
       const routeClassId = Number(route.params.classId);
       const firstClassId = classes.value[0]?.id ?? 0;
       const hasRouteClass = classes.value.some((item) => item.id === routeClassId);
@@ -1295,6 +1336,9 @@ async function loadFiles() {
     }
 
     const filesResponse = routeSearchQuery ? await api.searchFiles(query) : await api.files(query);
+    if (requestToken !== loadFilesRequestToken) {
+      return;
+    }
     items.value = Array.isArray(filesResponse.items) ? filesResponse.items : [];
     const pagination = filesResponse.pagination;
     filePage.value = pagination?.page ?? filePage.value;
@@ -1304,6 +1348,9 @@ async function loadFiles() {
     currentPath.value = normalizePath(filesResponse.currentPath);
     syncSelectedEntries();
   } catch (error) {
+    if (requestToken !== loadFilesRequestToken) {
+      return;
+    }
     errorText.value = resolveFilesLoadErrorText(error);
   }
 }
@@ -1442,23 +1489,43 @@ async function loadCopyFolders() {
     return;
   }
   if (copyTargetSpace.value === "class" && !copyTargetClassId.value) {
+    copyLoadRequestToken += 1;
     copyTargetFolders.value = [];
+    copyCurrentFolders.value = [];
+    copyErrorText.value = "";
+    copyLoading.value = false;
     return;
   }
 
+  const requestToken = ++copyLoadRequestToken;
   copyLoading.value = true;
   copyErrorText.value = "";
   try {
-    if (copySearch.value.trim()) {
-      copyTargetFolders.value = await recursivelySearchTargetFolders(copySearch.value.trim());
+    const keyword = copySearch.value.trim();
+    if (keyword) {
+      const matchedFolders = await recursivelySearchTargetFolders(keyword);
+      if (requestToken !== copyLoadRequestToken) {
+        return;
+      }
+      copyTargetFolders.value = matchedFolders;
     } else {
-      copyTargetFolders.value = await fetchFoldersForPath(copyTargetPath.value);
+      const folders = await fetchFoldersForPath(copyTargetPath.value);
+      if (requestToken !== copyLoadRequestToken) {
+        return;
+      }
+      copyCurrentFolders.value = folders;
+      copyTargetFolders.value = folders;
     }
   } catch (error) {
+    if (requestToken !== copyLoadRequestToken) {
+      return;
+    }
     copyErrorText.value = error instanceof ApiError ? error.message : "加载目标目录失败";
     copyTargetFolders.value = [];
   } finally {
-    copyLoading.value = false;
+    if (requestToken === copyLoadRequestToken) {
+      copyLoading.value = false;
+    }
   }
 }
 
@@ -1477,12 +1544,15 @@ async function fetchFoldersForPath(pathValue: string) {
 async function recursivelySearchTargetFolders(keyword: string) {
   const visited = new Set<string>();
   const matched: FileItem[] = [];
-  const queue = [...copyTargetFolders.value.map((folder) => folder.path)];
+  const matchedPaths = new Set<string>();
+  const queue: string[] = [];
 
-  for (const folder of copyTargetFolders.value) {
-    if (folder.name.includes(keyword)) {
+  for (const folder of copyCurrentFolders.value) {
+    if (folder.name.includes(keyword) && !matchedPaths.has(folder.path)) {
       matched.push(folder);
+      matchedPaths.add(folder.path);
     }
+    queue.push(folder.path);
   }
 
   while (queue.length > 0 && visited.size < 50) {
@@ -1499,8 +1569,9 @@ async function recursivelySearchTargetFolders(keyword: string) {
       continue;
     }
     for (const folder of folders) {
-      if (folder.name.includes(keyword)) {
+      if (folder.name.includes(keyword) && !matchedPaths.has(folder.path)) {
         matched.push(folder);
+        matchedPaths.add(folder.path);
       }
       if (!visited.has(folder.path)) {
         queue.push(folder.path);
@@ -1884,14 +1955,22 @@ async function openTargetDialog(entries: FileItem[], mode: "copy" | "move") {
   if (entries.length === 0) {
     return;
   }
+  openEntryActionMenuId.value = null;
   targetDialogEntries.value = [...entries];
   targetDialogMode.value = mode;
+  copyDialogSession += 1;
+  pendingTargetFolderCreation = null;
   const initialTargetSpace = (space.value === "public" ? "library" : "public") as FileSpace;
   copyTargetSpace.value = initialTargetSpace;
   copyTargetClassId.value = classes.value[0]?.id ?? null;
   copyTargetPath.value = "/";
   copySearch.value = "";
   copyCreateFolderName.value = "";
+  copyTargetFolders.value = [];
+  copyCurrentFolders.value = [];
+  copyErrorText.value = "";
+  copySubmitting.value = false;
+  copyLoading.value = true;
   await recentCopyTargetsStore.load();
   await loadCopyFolders();
 }
@@ -1913,9 +1992,17 @@ async function openBatchMoveDialog() {
 }
 
 function closeCopyDialog() {
+  if (copySubmitting.value) {
+    return;
+  }
+  copyDialogSession += 1;
+  copyLoadRequestToken += 1;
+  pendingTargetFolderCreation = null;
   targetDialogEntries.value = [];
   copyTargetPath.value = "/";
   copyTargetFolders.value = [];
+  copyCurrentFolders.value = [];
+  copyLoading.value = false;
   copyErrorText.value = "";
   copySearch.value = "";
   copyCreateFolderName.value = "";
@@ -1940,19 +2027,28 @@ watch([copyTargetSpace, copyTargetClassId], async ([value], [previousValue]) => 
   }
   if (value !== previousValue) {
     copyTargetPath.value = "/";
+    copyCurrentFolders.value = [];
+    if (copySearch.value) {
+      copySearch.value = "";
+      return;
+    }
   }
   await loadCopyFolders();
 });
 
 async function submitCopy() {
-  if (!copyDialogEntry.value) {
+  if (!copyDialogEntry.value || copySubmitting.value) {
     return;
   }
-  if (copyTargetSpace.value === "class" && !copyTargetClassId.value) {
-    toastStore.push("error", "请选择目标班级");
-    return;
-  }
+  copySubmitting.value = true;
   try {
+    if (pendingTargetFolderCreation) {
+      await pendingTargetFolderCreation;
+    }
+    if (copyTargetSpace.value === "class" && !copyTargetClassId.value) {
+      toastStore.push("error", "请选择目标班级");
+      return;
+    }
     for (const entry of targetDialogEntries.value) {
       const payload = {
         entryId: entry.id,
@@ -1977,6 +2073,7 @@ async function submitCopy() {
       toastStore.push("error", "保存最近目标目录失败");
     }
     clearSelection();
+    copySubmitting.value = false;
     closeCopyDialog();
     toastStore.push("success", targetDialogMode.value === "move" ? uiCopy.moveSuccess : uiCopy.copySuccess);
     if (targetDialogMode.value === "move") {
@@ -1984,16 +2081,39 @@ async function submitCopy() {
     }
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : targetDialogMode.value === "move" ? "移动失败" : "复制失败");
+  } finally {
+    copySubmitting.value = false;
   }
 }
 
-async function createCopyTargetFolder() {
+let copyDialogSession = 0;
+let pendingTargetFolderCreation: Promise<void> | null = null;
+
+function createCopyTargetFolder() {
+  if (copyFolderCreating.value) {
+    return pendingTargetFolderCreation ?? Promise.resolve();
+  }
+  copyFolderCreating.value = true;
+  const task = createCopyTargetFolderInternal().finally(() => {
+    copyFolderCreating.value = false;
+  });
+  pendingTargetFolderCreation = task;
+  void task.finally(() => {
+    if (pendingTargetFolderCreation === task) {
+      pendingTargetFolderCreation = null;
+    }
+  });
+  return task;
+}
+
+async function createCopyTargetFolderInternal() {
   const name = copyCreateFolderName.value.trim();
   if (!name) {
     toastStore.push("error", "请输入目标目录名称");
     return;
   }
 
+  const session = copyDialogSession;
   try {
     const created = await api.createFolder({
       space: copyTargetSpace.value,
@@ -2001,6 +2121,9 @@ async function createCopyTargetFolder() {
       parentPath: copyTargetPath.value,
       name,
     });
+    if (session !== copyDialogSession) {
+      return;
+    }
     copyCreateFolderName.value = "";
     await navigateCopyTargetPath(created.path);
   } catch (error) {
@@ -2099,6 +2222,10 @@ const copyBreadcrumbs = computed(() => toBreadcrumbs(copyTargetPath.value));
 
 async function navigateCopyTargetPath(path: string) {
   copyTargetPath.value = normalizePath(path);
+  if (copySearch.value.trim()) {
+    copySearch.value = "";
+    return;
+  }
   await loadCopyFolders();
 }
 
@@ -2106,6 +2233,7 @@ async function applyRecentTarget(target: RecentCopyTarget) {
   copyTargetSpace.value = target.space;
   copyTargetClassId.value = target.classId;
   copyTargetPath.value = target.path;
+  copyCurrentFolders.value = [];
   copySearch.value = "";
   if (target.space === "class" && classes.value.length === 0) {
     await ensureClassesLoaded();
@@ -2145,6 +2273,7 @@ async function openDirectory(item: FileItem) {
 }
 
 function closePreview() {
+  previewRequestToken += 1;
   previewItem.value = null;
   previewTextContent.value = "";
   previewMarkdownContent.value = "";
@@ -2299,6 +2428,7 @@ async function preview(item: FileItem) {
       await openDirectory(item);
       return;
     }
+    const requestToken = ++previewRequestToken;
     const nextPreviewKind = getFilePreviewKind(item);
     if (nextPreviewKind === "external") {
       window.open(item.previewUrl, "_blank", "noopener");
@@ -2318,15 +2448,23 @@ async function preview(item: FileItem) {
     previewLoading.value = true;
     try {
       const content = await fetchTextPreviewContent(item);
+      if (requestToken !== previewRequestToken || previewItem.value?.id !== item.id) {
+        return;
+      }
       if (nextPreviewKind === "markdown") {
         previewMarkdownContent.value = renderMarkdownPreview(content);
       } else {
         previewTextContent.value = content;
       }
     } catch {
+      if (requestToken !== previewRequestToken || previewItem.value?.id !== item.id) {
+        return;
+      }
       previewErrorText.value = uiCopy.previewLoadFailed;
     } finally {
-      previewLoading.value = false;
+      if (requestToken === previewRequestToken) {
+        previewLoading.value = false;
+      }
     }
   };
 
@@ -2373,8 +2511,37 @@ watch(
   }
 );
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
+}
+
+function handleGlobalSearchShortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  if (event.key === "/" && !isEditableElement(event.target)) {
+    event.preventDefault();
+    openEntryActionMenuId.value = null;
+    searchInput.value?.focus();
+    searchInput.value?.select();
+  }
+}
+
+function handleSearchEscape() {
+  if (searchQuery.value.trim() || activeSearchQuery.value) {
+    void clearSearch();
+    return;
+  }
+  searchInput.value?.blur();
+}
+
 onMounted(async () => {
   document.addEventListener("click", closeEntryActionMenuOnOutsideClick);
+  window.addEventListener("keydown", handleGlobalSearchShortcut);
   window.addEventListener("dragenter", handleWindowUploadDragEnter, true);
   window.addEventListener("dragover", handleWindowUploadDragOver, true);
   window.addEventListener("dragleave", handleWindowUploadDragLeave, true);
@@ -2384,6 +2551,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   document.removeEventListener("click", closeEntryActionMenuOnOutsideClick);
+  window.removeEventListener("keydown", handleGlobalSearchShortcut);
   window.removeEventListener("dragenter", handleWindowUploadDragEnter, true);
   window.removeEventListener("dragover", handleWindowUploadDragOver, true);
   window.removeEventListener("dragleave", handleWindowUploadDragLeave, true);

@@ -592,6 +592,20 @@ it("verifies access code and shows file preview", async () => {
 
 ---
 
+## 近期优化与收尾记录（2026-12-15）
+
+两轮优化（性能/视觉/快捷命令 + 逐页布局、逻辑、交互审校）以及三项收尾（分享管理重置安全码 UI、日志审计 URL 状态同步、真实 Chrome 视觉基线复核）均已完成并通过本地验证，改动尚未提交，详见根目录 `CHANGELOG.md` 的 `[Unreleased]` 段。
+
+已完成约定：
+
+1. **分享管理“重置安全码” UI**：`ShareManageDialog` 仅对 `requiresAccessCode === true` 的分享显示入口，经 `ConfirmDialog` 风险确认后调用 `useLibrarySharesStore.resetCode(id)`，结果弹窗一次性展示新安全码并支持 `copyTextToClipboard` 复制；`docs/SHARING_GUIDE.md` 已同步为分享管理行内入口，并补充 `frontend/tests/share-manage-dialog.spec.ts`。
+2. **日志审计 URL 状态同步**：`logType/actor/result/q/ip/from/to/page/pageSize` 与路由 query 双向同步（默认值省略），初始化与前进/后退从路由恢复，文本筛选保留 120ms 防抖且避免重复请求；`frontend/tests/audit-logs-view.spec.ts` 改为 memory router 挂载并补充恢复、分页、重置与清理后页码回退断言。
+3. **真实 Chrome 视觉基线复核**：已安装 Chrome stable 159.0.8154.59，使用正式 `frontend/playwright.config.ts`（`channel: "chrome"`，未修改配置）复核；确认差异仅为 Chrome 与 Chromium 在主按钮圆角边缘的抗锯齿像素差异后，以 Chrome 重采视觉基线（5 张文件更新，移动端分页基线一致），完整 33 个 Playwright E2E 通过。
+
+后续待办：暂无（如需继续扩展可在此追加）。
+
+---
+
 ## 参考资源
 
 - [bcrypt 规范](https://en.wikipedia.org/wiki/Bcrypt)

@@ -14,7 +14,13 @@
           <div class="copy-dialog__eyebrow">{{ eyebrow }}</div>
           <h3 :id="`${testIdPrefix}-title`" class="copy-dialog__title">{{ title }}</h3>
         </div>
-        <button class="button button--ghost" type="button" :data-testid="`${testIdPrefix}-cancel-top`" @click="emit('cancel')">
+        <button
+          class="button button--ghost"
+          type="button"
+          :disabled="loading"
+          :data-testid="`${testIdPrefix}-cancel-top`"
+          @click="emit('cancel')"
+        >
           关闭
         </button>
       </div>
@@ -27,19 +33,20 @@
           type="text"
           :placeholder="placeholder"
           :data-testid="`${testIdPrefix}-input`"
+          @keyup.enter="handleEnter"
         />
       </label>
 
       <div class="copy-dialog__actions">
-        <button class="button" type="button" :data-testid="`${testIdPrefix}-cancel`" @click="emit('cancel')">
+        <button class="button" type="button" :disabled="loading" :data-testid="`${testIdPrefix}-cancel`" @click="emit('cancel')">
           取消
         </button>
         <button
           class="button button--primary"
           type="button"
           :data-testid="`${testIdPrefix}-confirm`"
-          :disabled="!draftValue.trim()"
-          @click="emit('confirm', draftValue.trim())"
+          :disabled="!draftValue.trim() || loading"
+          @click="handleConfirm"
         >
           {{ confirmLabel }}
         </button>
@@ -61,11 +68,13 @@ const props = withDefaults(defineProps<{
   placeholder?: string;
   eyebrow?: string;
   confirmLabel?: string;
+  loading?: boolean;
 }>(), {
   initialValue: "",
   placeholder: "",
   eyebrow: "输入信息",
   confirmLabel: "确认",
+  loading: false,
 });
 
 const emit = defineEmits<{
@@ -90,4 +99,22 @@ watch(
   },
   { immediate: true },
 );
+
+function handleConfirm(): void {
+  if (props.loading) {
+    return;
+  }
+  const value = draftValue.value.trim();
+  if (!value) {
+    return;
+  }
+  emit("confirm", value);
+}
+
+function handleEnter(event: KeyboardEvent): void {
+  if (event.isComposing) {
+    return;
+  }
+  handleConfirm();
+}
 </script>

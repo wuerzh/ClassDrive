@@ -1,0 +1,1 @@
+import{o as a,t as e,O as s,P as l,x as n}from"./vendor-C7HLqUHB.js";const i=a({__name:"StatusPill",props:{label:{},tone:{}},setup(t){return(o,r)=>(n(),e("span",{class:s(["status-pill",t.tone]),role:"status"},l(t.label),3))}});export{i as _};

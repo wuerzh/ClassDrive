@@ -19,7 +19,7 @@
       </div>
 
       <div class="settings-actions">
-        <button class="button button--primary" type="button" data-testid="profile-save" @click="saveProfile">
+        <button class="button button--primary" type="button" :disabled="savingProfile" data-testid="profile-save" @click="saveProfile">
           保存个人设置
         </button>
       </div>
@@ -67,7 +67,7 @@
       </div>
 
       <div class="settings-actions">
-        <button class="button button--primary" type="button" data-testid="password-save" @click="savePassword">
+        <button class="button button--primary" type="button" :disabled="savingPassword" data-testid="password-save" @click="savePassword">
           更新密码
         </button>
       </div>
@@ -91,6 +91,8 @@ const currentPassword = ref("");
 const nextPassword = ref("");
 const confirmPassword = ref("");
 const passwordError = ref("");
+const savingProfile = ref(false);
+const savingPassword = ref(false);
 
 async function loadProfile() {
   const profile = await teacherProfileStore.load();
@@ -101,6 +103,10 @@ async function loadProfile() {
 }
 
 async function saveProfile() {
+  if (savingProfile.value) {
+    return;
+  }
+  savingProfile.value = true;
   try {
     const profile = await teacherProfileStore.save({
       displayName: displayName.value.trim(),
@@ -114,10 +120,15 @@ async function saveProfile() {
     toastStore.push("success", "个人设置已保存");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "保存个人设置失败");
+  } finally {
+    savingProfile.value = false;
   }
 }
 
 async function savePassword() {
+  if (savingPassword.value) {
+    return;
+  }
   passwordError.value = "";
   if (nextPassword.value !== confirmPassword.value) {
     passwordError.value = "两次输入的新密码不一致";
@@ -128,6 +139,7 @@ async function savePassword() {
     passwordError.value = passwordComplexityError;
     return;
   }
+  savingPassword.value = true;
   try {
     await teacherProfileStore.updatePassword({
       currentPassword: currentPassword.value,
@@ -139,6 +151,8 @@ async function savePassword() {
     toastStore.push("success", "密码已更新");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "更新密码失败");
+  } finally {
+    savingPassword.value = false;
   }
 }
 

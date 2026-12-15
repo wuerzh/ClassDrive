@@ -16,7 +16,7 @@
       data-testid="file-preview-surface"
     >
       <header class="preview-dialog__header">
-        <div>
+        <div class="preview-dialog__heading">
           <div class="preview-dialog__eyebrow">文件预览</div>
           <h3 id="file-preview-title" class="preview-dialog__title">{{ item.name }}</h3>
         </div>
@@ -89,7 +89,7 @@
         <div v-else-if="kind === 'markdown'" class="preview-dialog__markdown" data-testid="file-preview-markdown" v-html="markdownContent"></div>
         <div v-else class="preview-dialog__unsupported" data-testid="file-preview-external">
           <p>该文件不支持预览，可下载后查看。</p>
-          <a class="button button--primary" :href="item.downloadUrl" target="_blank" rel="noreferrer">下载文件</a>
+          <a class="button button--primary" :href="item.downloadUrl" target="_blank" rel="noopener noreferrer">下载文件</a>
         </div>
       </div>
     </section>
@@ -201,9 +201,15 @@ watch(
   background: var(--modal-surface);
 }
 
+.preview-dialog__heading {
+  min-width: 0;
+}
+
 .preview-dialog__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -234,6 +240,8 @@ watch(
   margin: 0;
   font-size: 18px;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .preview-dialog__body {
@@ -438,5 +446,52 @@ watch(
 
 .preview-dialog__unsupported p {
   margin: 0;
+}
+
+@media (max-width: 640px) {
+  .preview-dialog-backdrop {
+    padding: 8px;
+  }
+
+  .preview-dialog {
+    max-height: calc(100dvh - 16px);
+    border-radius: 14px;
+  }
+
+  .preview-dialog__header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    padding: 12px;
+  }
+
+  .preview-dialog__heading {
+    flex: 1 1 100%;
+  }
+
+  .preview-dialog__title {
+    font-size: 16px;
+  }
+
+  .preview-dialog__actions {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .preview-dialog__nav-button,
+  .preview-dialog__maximize-button {
+    min-height: 32px;
+    padding: 5px 8px;
+    font-size: 0.85rem;
+  }
+
+  .preview-dialog__body {
+    min-height: 50vh;
+    padding: 12px;
+  }
+
+  .preview-dialog__frame {
+    min-height: 55vh;
+  }
 }
 </style>

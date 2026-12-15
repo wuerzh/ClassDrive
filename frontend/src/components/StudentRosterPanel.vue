@@ -4,7 +4,7 @@
       <div class="students-page__toolbar-actions">
         <button class="button button--primary" type="button" data-testid="student-create-open" @click="createDialogOpen = true">新增学生</button>
         <button class="button" type="button" data-testid="student-import-open" @click="importDialogOpen = true">导入学生</button>
-        <button class="button" type="button" data-testid="student-export" @click="exportStudents">导出学生</button>
+        <button class="button" type="button" :disabled="exportingStudents" data-testid="student-export" @click="exportStudents">导出学生</button>
         <button class="button button--ghost" type="button" data-testid="student-refresh" @click="loadStudentsPage">刷新</button>
       </div>
       <div class="students-page__search-group">
@@ -125,6 +125,7 @@
     :title="`班级：${currentClassName || '当前班级'}`"
     :eyebrow="editingStudent ? '学生编辑' : '新增学生'"
     :confirm-label="editingStudent ? '保存修改' : '确认新增'"
+    :loading="savingStudent"
     @cancel="closeStudentDialog"
     @confirm="submitStudentDialog"
   />
@@ -150,14 +151,22 @@
     @confirm="confirmResetStudentPassword"
   />
 
-  <div v-if="importDialogOpen" class="copy-dialog-backdrop" @click.self="closeImportDialog">
+  <div
+    v-if="importDialogOpen"
+    ref="importDialogRef"
+    class="copy-dialog-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="student-import-dialog-title"
+    @click.self="closeImportDialog"
+  >
     <section class="copy-dialog students-page__import-dialog" data-testid="student-import-dialog">
       <div class="copy-dialog__header">
         <div>
           <div class="copy-dialog__eyebrow">批量导入</div>
-          <h3 class="copy-dialog__title">导入到 {{ currentClassName || "当前班级" }}</h3>
+          <h3 id="student-import-dialog-title" class="copy-dialog__title">导入到 {{ currentClassName || "当前班级" }}</h3>
         </div>
-        <button class="button button--ghost" type="button" data-testid="student-import-cancel-top" @click="closeImportDialog">关闭</button>
+        <button class="button button--ghost" type="button" :disabled="importingStudents" data-testid="student-import-cancel-top" @click="closeImportDialog">关闭</button>
       </div>
 
       <div class="students-import students-import--stacked">
@@ -187,7 +196,7 @@
                     @change="handleImportFileChange"
                   />
                 </label>
-                <button class="button button--primary" type="button" data-testid="student-import-file-submit" @click="importStudentsFromFile">
+                <button class="button button--primary" type="button" :disabled="importingStudents" data-testid="student-import-file-submit" @click="importStudentsFromFile">
                   导入文件
                 </button>
               </div>
@@ -205,6 +214,7 @@ import { computed, ref, watch } from "vue";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import PaginationControls from "@/components/PaginationControls.vue";
 import StudentEditDialog from "@/components/StudentEditDialog.vue";
+import { useFocusTrap } from "@/composables/useFocusTrap";
 import { api, ApiError, type StudentItem, type StudentListQueryOptions, type StudentRegistrationQuery } from "@/api/client";
 import { useStudentsStore } from "@/stores/students";
 import { useToastStore } from "@/stores/toast";
@@ -243,6 +253,15 @@ const pendingDeleteStudent = ref<StudentItem | null>(null);
 const pendingResetPasswordStudent = ref<StudentItem | null>(null);
 const createDialogOpen = ref(false);
 const importDialogOpen = ref(false);
+const importDialogRef = ref<HTMLElement | null>(null);
+const savingStudent = ref(false);
+const importingStudents = ref(false);
+const exportingStudents = ref(false);
+const resettingPassword = ref(false);
+const deletingStudent = ref(false);
+let studentsLoadRequestToken = 0;
+
+useFocusTrap(importDialogRef, () => closeImportDialog(), importDialogOpen);
 
 const students = computed(() => studentsStore.listForClass(props.classId));
 const currentClassName = computed(() => props.className);
@@ -272,9 +291,13 @@ async function loadStudentsPage(): Promise<void> {
     totalStudentPages.value = 1;
     return;
   }
+  const requestToken = ++studentsLoadRequestToken;
   loadingStudents.value = true;
   try {
     const response = await api.students(buildStudentQueryOptions());
+    if (requestToken !== studentsLoadRequestToken) {
+      return;
+    }
     studentsStore.setClassStudents(props.classId, response.students ?? []);
     totalStudents.value = response.pagination?.total ?? response.students?.length ?? 0;
     totalStudentPages.value = Math.max(1, response.pagination?.totalPages ?? 1);
@@ -283,9 +306,14 @@ async function loadStudentsPage(): Promise<void> {
       await loadStudentsPage();
     }
   } catch (error) {
+    if (requestToken !== studentsLoadRequestToken) {
+      return;
+    }
     toastStore.push("error", error instanceof ApiError ? error.message : "加载学生失败");
   } finally {
-    loadingStudents.value = false;
+    if (requestToken === studentsLoadRequestToken) {
+      loadingStudents.value = false;
+    }
   }
 }
 
@@ -336,18 +364,43 @@ function studentSortMark(column: "studentNo" | "displayName" | "registered"): st
   return studentSort.value === "displayName-asc" ? "↑" : "";
 }
 
+async function fetchAllStudentsForExport(): Promise<StudentItem[]> {
+  const rows: StudentItem[] = [];
+  const exportPageSize = 100;
+  let page = 1;
+  let totalPages = 1;
+  for (;;) {
+    const response = await api.students({
+      ...buildStudentQueryOptions(),
+      page: page > 1 ? page : undefined,
+      pageSize: exportPageSize,
+    });
+    const pageRows = response.students ?? [];
+    rows.push(...pageRows);
+    if (response.pagination) {
+      totalPages = Math.max(1, response.pagination.totalPages);
+    } else if (pageRows.length < exportPageSize) {
+      break;
+    }
+    if (page >= totalPages) {
+      break;
+    }
+    page += 1;
+  }
+  return rows;
+}
+
 async function exportStudents(): Promise<void> {
   if (!props.classId) {
     toastStore.push("error", "请先选择班级");
     return;
   }
+  if (exportingStudents.value) {
+    return;
+  }
+  exportingStudents.value = true;
   try {
-    const response = await api.students({
-      ...buildStudentQueryOptions(),
-      page: undefined,
-      pageSize: 100,
-    });
-    const rows = response.students ?? [];
+    const rows = await fetchAllStudentsForExport();
     if (!rows.length) {
       toastStore.push("warning", "当前没有可导出的学生");
       return;
@@ -366,6 +419,8 @@ async function exportStudents(): Promise<void> {
     toastStore.push("success", "学生名单已导出");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "导出学生失败");
+  } finally {
+    exportingStudents.value = false;
   }
 }
 
@@ -401,6 +456,9 @@ async function goStudentPage(page: number): Promise<void> {
 }
 
 async function createStudent(): Promise<void> {
+  if (savingStudent.value) {
+    return;
+  }
   if (!props.classId) {
     toastStore.push("error", "请先选择班级");
     return;
@@ -409,6 +467,7 @@ async function createStudent(): Promise<void> {
     toastStore.push("error", "请填写学号和姓名");
     return;
   }
+  savingStudent.value = true;
   try {
     await studentsStore.create({
       classId: props.classId,
@@ -424,6 +483,8 @@ async function createStudent(): Promise<void> {
     await loadStudentsPage();
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "添加学生失败");
+  } finally {
+    savingStudent.value = false;
   }
 }
 
@@ -432,6 +493,9 @@ function editStudent(student: StudentItem): void {
 }
 
 function closeStudentDialog(): void {
+  if (savingStudent.value) {
+    return;
+  }
   editingStudent.value = null;
   createDialogOpen.value = false;
   studentNo.value = "";
@@ -440,9 +504,10 @@ function closeStudentDialog(): void {
 
 async function submitStudentEdit(payload: { studentNo: string; displayName: string }): Promise<void> {
   const student = editingStudent.value;
-  if (!student) {
+  if (!student || savingStudent.value) {
     return;
   }
+  savingStudent.value = true;
   try {
     await studentsStore.update(student.id, {
       classId: student.classId,
@@ -453,10 +518,15 @@ async function submitStudentEdit(payload: { studentNo: string; displayName: stri
     toastStore.push("success", "学生已更新");
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "更新学生失败");
+  } finally {
+    savingStudent.value = false;
   }
 }
 
 async function submitStudentDialog(payload: { studentNo: string; displayName: string }): Promise<void> {
+  if (savingStudent.value) {
+    return;
+  }
   if (editingStudent.value) {
     await submitStudentEdit(payload);
     return;
@@ -467,41 +537,56 @@ async function submitStudentDialog(payload: { studentNo: string; displayName: st
 }
 
 function deleteStudent(student: StudentItem): void {
+  if (deletingStudent.value) {
+    return;
+  }
   pendingDeleteStudent.value = student;
 }
 
 function resetStudentPassword(student: StudentItem): void {
+  if (resettingPassword.value) {
+    return;
+  }
   pendingResetPasswordStudent.value = student;
 }
 
 async function confirmResetStudentPassword(): Promise<void> {
   const student = pendingResetPasswordStudent.value;
-  if (!student) {
+  if (!student || resettingPassword.value) {
     return;
   }
+  resettingPassword.value = true;
   try {
     const response = await studentsStore.resetPassword(student.id, student.classId);
     pendingResetPasswordStudent.value = null;
     toastStore.push("success", `密码已重置为 ${response.defaultPassword}`);
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "重置密码失败");
+  } finally {
+    resettingPassword.value = false;
   }
 }
 
 async function confirmDeleteStudent(): Promise<void> {
   const student = pendingDeleteStudent.value;
-  if (!student) {
+  if (!student || deletingStudent.value) {
     return;
   }
+  deletingStudent.value = true;
   try {
     await studentsStore.remove(student.id, student.classId);
     pendingDeleteStudent.value = null;
     toastStore.push("success", "学生已删除");
     totalStudents.value = Math.max(0, totalStudents.value - 1);
     totalStudentPages.value = Math.max(1, Math.ceil(Math.max(totalStudents.value, 1) / studentPageSize.value));
+    if (!students.value.length && studentPage.value > 1) {
+      studentPage.value -= 1;
+    }
     await loadStudentsPage();
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "删除学生失败");
+  } finally {
+    deletingStudent.value = false;
   }
 }
 
@@ -517,6 +602,9 @@ function studentTemplateHref(): string {
 }
 
 async function importStudentsFromFile(): Promise<void> {
+  if (importingStudents.value) {
+    return;
+  }
   if (!props.classId) {
     toastStore.push("error", "请先选择班级");
     return;
@@ -525,6 +613,7 @@ async function importStudentsFromFile(): Promise<void> {
     toastStore.push("error", "请选择 Excel 文件");
     return;
   }
+  importingStudents.value = true;
   try {
     const imported = await studentsStore.importFile({
       classId: props.classId,
@@ -542,10 +631,15 @@ async function importStudentsFromFile(): Promise<void> {
     await loadStudentsPage();
   } catch (error) {
     toastStore.push("error", error instanceof ApiError ? error.message : "批量导入失败");
+  } finally {
+    importingStudents.value = false;
   }
 }
 
 function closeImportDialog(): void {
+  if (importingStudents.value) {
+    return;
+  }
   importDialogOpen.value = false;
   selectedImportFile.value = null;
   selectedImportFileName.value = "";

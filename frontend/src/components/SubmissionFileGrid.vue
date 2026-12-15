@@ -316,7 +316,9 @@ function resolveDeleteTestId(id: number): string {
 
 .submission-file-grid__actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-start;
+  gap: 6px;
 }
 
 .submission-file-grid__actions .button {

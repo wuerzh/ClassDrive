@@ -3,15 +3,17 @@
     <UploadBar :enabled="systemSettings?.uploadPanelEnabled ?? true" />
     <ToastStack />
     <RouterView />
+    <CommandPalette />
   </ElConfigProvider>
 </template>
 
 <script setup lang="ts">
-import { ElConfigProvider } from "element-plus";
+import { ElConfigProvider } from "element-plus/es/components/config-provider/index";
 import zhCn from "element-plus/es/locale/lang/zh-cn";
 import { storeToRefs } from "pinia";
 import { onMounted, watch } from "vue";
 import { RouterView } from "vue-router";
+import CommandPalette from "@/components/CommandPalette.vue";
 import UploadBar from "@/components/UploadBar.vue";
 import ToastStack from "@/components/ToastStack.vue";
 import { useAuthStore } from "@/stores/auth";

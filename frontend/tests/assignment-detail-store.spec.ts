@@ -162,4 +162,65 @@ describe("assignment detail store", () => {
       teacherComment: "书写清晰",
     });
   });
+
+  it("preserves draft edits typed while a review save response is still in flight", async () => {
+    const assignmentDetailStore = useAssignmentDetailStore();
+    assignmentDetailStore.setSubmissions(
+      [
+        {
+          id: 12,
+          studentId: 3,
+          studentNo: "20260001",
+          displayName: "张小明",
+          status: "submitted",
+          submittedAt: "2026-04-30T08:00:00Z",
+          updatedAt: "2026-04-30T08:30:00Z",
+          reviewStatus: "pending",
+          teacherCommentSummary: "",
+          reviewedAt: "",
+          reviewerName: "",
+          items: [],
+        },
+      ],
+      { page: 1, pageSize: 30, total: 1, totalPages: 1 },
+    );
+    let resolveReview!: (value: Awaited<ReturnType<typeof api.reviewAssignmentSubmission>>) => void;
+    vi.spyOn(api, "reviewAssignmentSubmission").mockImplementation(
+      () => new Promise((resolve) => {
+        resolveReview = resolve;
+      }),
+    );
+
+    const pendingSave = assignmentDetailStore.saveSubmissionReview({
+      classId: 1,
+      assignmentId: 9,
+      submissionId: 12,
+      reviewStatus: "reviewed",
+      teacherComment: "",
+    });
+    assignmentDetailStore.submissionReviewDrafts[12] = {
+      reviewStatus: "pending",
+      teacherComment: "用户正在输入",
+    };
+    resolveReview({
+      id: 12,
+      studentId: 3,
+      studentNo: "20260001",
+      displayName: "张小明",
+      status: "submitted",
+      submittedAt: "2026-04-30T08:00:00Z",
+      updatedAt: "2026-04-30T08:30:00Z",
+      reviewStatus: "reviewed",
+      teacherCommentSummary: "",
+      reviewedAt: "2026-04-30T09:00:00Z",
+      reviewerName: "示例老师",
+      items: [],
+    });
+    await pendingSave;
+
+    expect(assignmentDetailStore.submissionReviewDrafts[12]).toEqual({
+      reviewStatus: "pending",
+      teacherComment: "用户正在输入",
+    });
+  });
 });

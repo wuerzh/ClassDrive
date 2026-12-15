@@ -1,7 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { createMemoryHistory, createRouter } from "vue-router";
 import AuditLogsView from "@/views/AuditLogsView.vue";
+
+async function mountAuditLogsView(initialPath = "/settings/logs") {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/settings/logs", component: AuditLogsView }],
+  });
+  await router.push(initialPath);
+  await router.isReady();
+  const wrapper = mount(AuditLogsView, {
+    global: {
+      plugins: [createPinia(), router],
+    },
+  });
+  return { wrapper, router };
+}
 
 describe("AuditLogsView", () => {
   beforeEach(() => {
@@ -61,11 +77,7 @@ describe("AuditLogsView", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const wrapper = mount(AuditLogsView, {
-      global: {
-        plugins: [createPinia()],
-      },
-    });
+    const { wrapper } = await mountAuditLogsView();
     await flushPromises();
 
     expect(wrapper.find('[data-testid="audit-logs-tab-login"]').exists()).toBe(false);
@@ -180,11 +192,7 @@ describe("AuditLogsView", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const wrapper = mount(AuditLogsView, {
-      global: {
-        plugins: [createPinia()],
-      },
-    });
+    const { wrapper, router } = await mountAuditLogsView();
     await flushPromises();
 
     await wrapper.get('[data-testid="audit-log-query"]').setValue("admin");
@@ -204,6 +212,13 @@ describe("AuditLogsView", () => {
       expect.objectContaining({ credentials: "same-origin" }),
     );
     expect(wrapper.get('[data-testid="audit-logs-table"]').text()).toContain("账号或密码错误");
+    expect(router.currentRoute.value.query).toMatchObject({
+      logType: "login",
+      actor: "teacher",
+      result: "failure",
+      q: "admin",
+      ip: "10.0.0.8",
+    });
 
     await wrapper.get('[data-testid="audit-logs-export"]').trigger("click");
     expect(createObjectURL).toHaveBeenCalled();
@@ -258,11 +273,7 @@ describe("AuditLogsView", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const wrapper = mount(AuditLogsView, {
-      global: {
-        plugins: [createPinia()],
-      },
-    });
+    const { wrapper } = await mountAuditLogsView();
     await flushPromises();
 
     await wrapper.get('[data-testid="audit-clear-before-date"]').setValue("2026-05-01");
@@ -328,11 +339,7 @@ describe("AuditLogsView", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const wrapper = mount(AuditLogsView, {
-      global: {
-        plugins: [createPinia()],
-      },
-    });
+    const { wrapper, router } = await mountAuditLogsView();
     await flushPromises();
 
     expect(wrapper.get('[data-testid="audit-logs-table"]').text()).toContain("示例老师");
@@ -347,5 +354,234 @@ describe("AuditLogsView", () => {
       "/api/audit/logs?page=2&pageSize=8",
       expect.objectContaining({ credentials: "same-origin" }),
     );
+    expect(router.currentRoute.value.query).toMatchObject({ page: "2" });
+  });
+
+  it("restores filters and pagination from route query and clears defaults on reset", async () => {
+    const fetchMock = vi.fn(async (input: string) => {
+      const url = new URL(input, "http://localhost");
+      const page = Number(url.searchParams.get("page") ?? "1");
+      const pageSize = Number(url.searchParams.get("pageSize") ?? "8");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          logs: [
+            {
+              id: page,
+              logType: "operation",
+              occurredAt: "2026-05-06T09:00:00Z",
+              actorType: "student",
+              account: "张小明",
+              actorName: "张小明",
+              action: `恢复页 ${page}`,
+              result: "失败",
+              ipAddress: "10.0.0.9",
+            },
+          ],
+          pagination: {
+            page,
+            pageSize,
+            total: 20,
+            totalPages: 2,
+          },
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { wrapper, router } = await mountAuditLogsView(
+      "/settings/logs?logType=operation&actor=student&result=failure&q=admin&ip=10.0.0.9&from=2026-05-01&to=2026-05-06&page=2&pageSize=16",
+    );
+    await flushPromises();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/audit/logs?logType=operation&actorType=student&result=failure&q=admin&ip=10.0.0.9&from=2026-05-01&to=2026-05-06&page=2&pageSize=16",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+    expect((wrapper.get('[data-testid="audit-log-type"]').element as HTMLSelectElement).value).toBe("operation");
+    expect((wrapper.get('[data-testid="audit-log-actor"]').element as HTMLSelectElement).value).toBe("student");
+    expect((wrapper.get('[data-testid="audit-log-result"]').element as HTMLSelectElement).value).toBe("failure");
+    expect((wrapper.get('[data-testid="audit-log-query"]').element as HTMLInputElement).value).toBe("admin");
+    expect((wrapper.get('[data-testid="audit-ip-query"]').element as HTMLInputElement).value).toBe("10.0.0.9");
+    expect((wrapper.get('[data-testid="audit-date-from"] input').element as HTMLInputElement).value).toBe("2026-05-01");
+    expect((wrapper.get('[data-testid="audit-date-to"] input').element as HTMLInputElement).value).toBe("2026-05-06");
+    expect(wrapper.get('[data-testid="audit-log-pagination-summary"]').text()).toContain("第 2 / 2 页 · 共 20 条");
+    expect(wrapper.get('[data-testid="audit-logs-table"]').text()).toContain("恢复页 2");
+
+    await wrapper.get('[data-testid="audit-logs-reset"]').trigger("click");
+    await flushPromises();
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 140);
+    });
+    await flushPromises();
+
+    expect(router.currentRoute.value.fullPath).toBe("/settings/logs?pageSize=16");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/audit/logs?page=1&pageSize=16",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+    expect((wrapper.get('[data-testid="audit-log-type"]').element as HTMLSelectElement).value).toBe("");
+    expect((wrapper.get('[data-testid="audit-log-actor"]').element as HTMLSelectElement).value).toBe("");
+    expect((wrapper.get('[data-testid="audit-log-result"]').element as HTMLSelectElement).value).toBe("");
+    expect((wrapper.get('[data-testid="audit-log-query"]').element as HTMLInputElement).value).toBe("");
+    expect((wrapper.get('[data-testid="audit-ip-query"]').element as HTMLInputElement).value).toBe("");
+  });
+
+  it("debounces filter query updates and restores route state on navigation", async () => {
+    const fetchMock = vi.fn(async (input: string) => {
+      const url = new URL(input, "http://localhost");
+      const page = Number(url.searchParams.get("page") ?? "1");
+      const pageSize = Number(url.searchParams.get("pageSize") ?? "8");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          logs: [
+            {
+              id: page,
+              logType: url.searchParams.get("logType") === "operation" ? "operation" : "login",
+              occurredAt: "2026-05-06T09:00:00Z",
+              actorType: "teacher",
+              account: "admin",
+              actorName: "示例老师",
+              action: `第 ${page} 页`,
+              result: "成功",
+              ipAddress: "127.0.0.1",
+            },
+          ],
+          pagination: {
+            page,
+            pageSize,
+            total: 9,
+            totalPages: 2,
+          },
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { wrapper, router } = await mountAuditLogsView();
+    await flushPromises();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await wrapper.get('[data-testid="audit-log-query"]').setValue("admin");
+    await wrapper.get('[data-testid="audit-log-type"]').setValue("login");
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 60);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(router.currentRoute.value.query).toEqual({});
+
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 80);
+    });
+    await flushPromises();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(router.currentRoute.value.query).toEqual({ logType: "login", q: "admin" });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/audit/logs?logType=login&q=admin&page=1&pageSize=8",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+
+    await wrapper.get('[data-testid="audit-log-page-next"]').trigger("click");
+    await flushPromises();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(router.currentRoute.value.query).toEqual({ logType: "login", q: "admin", page: "2" });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/audit/logs?logType=login&q=admin&page=2&pageSize=8",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+
+    await router.push("/settings/logs?logType=operation&page=2&pageSize=16");
+    await flushPromises();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/audit/logs?logType=operation&page=2&pageSize=16",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+    expect((wrapper.get('[data-testid="audit-log-type"]').element as HTMLSelectElement).value).toBe("operation");
+    expect((wrapper.get('[data-testid="audit-log-query"]').element as HTMLInputElement).value).toBe("");
+    expect(wrapper.get('[data-testid="audit-log-pagination-summary"]').text()).toContain("第 2 / 2 页 · 共 9 条");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    router.back();
+    await flushPromises();
+    await flushPromises();
+    expect(router.currentRoute.value.query).toEqual({ logType: "login", q: "admin", page: "2" });
+    expect((wrapper.get('[data-testid="audit-log-type"]').element as HTMLSelectElement).value).toBe("login");
+    expect((wrapper.get('[data-testid="audit-log-query"]').element as HTMLInputElement).value).toBe("admin");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/audit/logs?logType=login&q=admin&page=2&pageSize=8",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("falls back to the last valid page and updates the route after clearing logs", async () => {
+    let cleared = false;
+    const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://localhost");
+      if (url.pathname === "/api/audit/logs" && init?.method === "DELETE") {
+        cleared = true;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ deletedLoginLogs: 1, deletedOperationLogs: 0 }),
+        };
+      }
+      if (cleared) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            logs: [],
+            pagination: { page: 1, pageSize: 8, total: 0, totalPages: 1 },
+          }),
+        };
+      }
+      const page = Number(url.searchParams.get("page") ?? "1");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          logs: [
+            {
+              id: page,
+              logType: "login",
+              occurredAt: "2026-05-06T08:30:00Z",
+              actorType: "teacher",
+              account: "admin",
+              actorName: "示例老师",
+              action: `登录 ${page}`,
+              result: "成功",
+              ipAddress: "127.0.0.1",
+            },
+          ],
+          pagination: { page, pageSize: 8, total: 9, totalPages: 2 },
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { wrapper, router } = await mountAuditLogsView("/settings/logs?page=2");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="audit-log-pagination-summary"]').text()).toContain("第 2 / 2 页 · 共 9 条");
+
+    await wrapper.get('[data-testid="audit-clear-before-date"]').setValue("2026-05-01");
+    await wrapper.get('[data-testid="audit-logs-clear-open"]').trigger("click");
+    await wrapper.get('[data-testid="audit-logs-clear-confirm"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    expect(router.currentRoute.value.fullPath).toBe("/settings/logs");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/audit/logs?page=1&pageSize=8",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+    expect(wrapper.get('[data-testid="audit-log-pagination-summary"]').text()).toContain("第 1 / 1 页 · 共 0 条");
+    expect(wrapper.get('[data-testid="audit-logs-table"]').text()).toContain("暂无日志");
   });
 });

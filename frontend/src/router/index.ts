@@ -3,24 +3,25 @@ import { createRouter, createWebHistory } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
 import { useStudentAuthStore } from "@/stores/student-auth";
 import LoginView from "@/views/LoginView.vue";
-import FilesView from "@/views/FilesView.vue";
-import ClassesView from "@/views/ClassesView.vue";
-import AssignmentsView from "@/views/AssignmentsView.vue";
-import AssignmentDetailView from "@/views/AssignmentDetailView.vue";
-import SettingsView from "@/views/SettingsView.vue";
-import TeacherProfileSettingsView from "@/views/TeacherProfileSettingsView.vue";
-import SystemSettingsView from "@/views/SystemSettingsView.vue";
-import TeacherUsersView from "@/views/TeacherUsersView.vue";
-import TeacherUserDetailView from "@/views/TeacherUserDetailView.vue";
-import AuditLogsView from "@/views/AuditLogsView.vue";
-import StudentActivateView from "@/views/StudentActivateView.vue";
-import StudentAssignmentsView from "@/views/StudentAssignmentsView.vue";
-import StudentAssignmentDetailView from "@/views/StudentAssignmentDetailView.vue";
-import StudentChangePasswordView from "@/views/StudentChangePasswordView.vue";
-import StudentFilesView from "@/views/StudentFilesView.vue";
-import ShareView from "@/views/ShareView.vue";
 import ShellLayout from "@/layouts/ShellLayout.vue";
 import StudentLayout from "@/layouts/StudentLayout.vue";
+import StudentActivateView from "@/views/StudentActivateView.vue";
+import StudentAssignmentsView from "@/views/StudentAssignmentsView.vue";
+import StudentChangePasswordView from "@/views/StudentChangePasswordView.vue";
+
+const FilesView = () => import("@/views/FilesView.vue");
+const ClassesView = () => import("@/views/ClassesView.vue");
+const AssignmentsView = () => import("@/views/AssignmentsView.vue");
+const AssignmentDetailView = () => import("@/views/AssignmentDetailView.vue");
+const SettingsView = () => import("@/views/SettingsView.vue");
+const TeacherProfileSettingsView = () => import("@/views/TeacherProfileSettingsView.vue");
+const SystemSettingsView = () => import("@/views/SystemSettingsView.vue");
+const TeacherUsersView = () => import("@/views/TeacherUsersView.vue");
+const TeacherUserDetailView = () => import("@/views/TeacherUserDetailView.vue");
+const AuditLogsView = () => import("@/views/AuditLogsView.vue");
+const StudentAssignmentDetailView = () => import("@/views/StudentAssignmentDetailView.vue");
+const StudentFilesView = () => import("@/views/StudentFilesView.vue");
+const ShareView = () => import("@/views/ShareView.vue");
 
 export function createAppRouter(pinia?: Pinia) {
   const router = createRouter({

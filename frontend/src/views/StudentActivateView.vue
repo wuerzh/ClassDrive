@@ -69,7 +69,14 @@
 
       <p v-if="errorText" class="form-error">{{ errorText }}</p>
 
-      <button class="button button--primary button--wide" type="submit" data-testid="student-activate-submit">激活并进入作业</button>
+      <button
+        class="button button--primary button--wide"
+        type="submit"
+        :disabled="submitting"
+        data-testid="student-activate-submit"
+      >
+        {{ submitting ? "正在激活..." : "激活并进入作业" }}
+      </button>
       <RouterLink class="text-button" to="/student/login">已激活账号，去登录</RouterLink>
     </form>
   </div>
@@ -91,19 +98,26 @@ const confirmPassword = ref("");
 const errorText = ref("");
 const showPassword = ref(false);
 const showConfirmPassword = ref(false);
+const submitting = ref(false);
 
 async function submit() {
+  if (submitting.value) {
+    return;
+  }
   errorText.value = "";
   if (password.value !== confirmPassword.value) {
     errorText.value = "两次输入的密码不一致";
     return;
   }
 
+  submitting.value = true;
   try {
     await studentAuthStore.activate(joinCode.value, studentNo.value, password.value);
     await router.push(studentAuthStore.user?.mustChangePassword === true ? "/student/change-password" : "/student/assignments");
   } catch (error) {
     errorText.value = error instanceof ApiError ? error.message : "激活失败";
+  } finally {
+    submitting.value = false;
   }
 }
 </script>
