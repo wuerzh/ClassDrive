@@ -3233,10 +3233,22 @@ func (app *App) serveFileEntryContent(writer http.ResponseWriter, request *http.
 			writer.Header().Set("Content-Security-Policy", "sandbox")
 		}
 	}
-	if entry.MimeType != "" {
-		writer.Header().Set("Content-Type", entry.MimeType)
+	contentType := entry.MimeType
+	if !attachment {
+		contentType = previewContentType(entry)
+	}
+	if contentType != "" {
+		writer.Header().Set("Content-Type", contentType)
 	}
 	http.ServeFile(writer, request, absolutePath)
+}
+
+func previewContentType(entry *fileEntry) string {
+	extension := strings.ToLower(path.Ext(strings.TrimSpace(entry.Name)))
+	if contentType, ok := explicitFileMimeTypes[extension]; ok {
+		return contentType
+	}
+	return entry.MimeType
 }
 
 func previewActiveContentKind(entry *fileEntry) string {
@@ -5150,12 +5162,42 @@ func joinChild(parentPath, name string) string {
 	return path.Join(parentPath, name)
 }
 
+// explicitFileMimeTypes 与前端 frontend/src/utils/file-preview.ts 的音视频扩展名清单保持一致。
+var explicitFileMimeTypes = map[string]string{
+	".mp4":  "video/mp4",
+	".m4v":  "video/mp4",
+	".webm": "video/webm",
+	".ogv":  "video/ogg",
+	".mov":  "video/quicktime",
+	".avi":  "video/x-msvideo",
+	".mkv":  "video/x-matroska",
+	".wmv":  "video/x-ms-wmv",
+	".3gp":  "video/3gpp",
+	".flv":  "video/x-flv",
+	".mpeg": "video/mpeg",
+	".mpg":  "video/mpeg",
+	".mp3":  "audio/mpeg",
+	".m4a":  "audio/mp4",
+	".aac":  "audio/aac",
+	".wav":  "audio/wav",
+	".ogg":  "audio/ogg",
+	".oga":  "audio/ogg",
+	".opus": "audio/ogg",
+	".flac": "audio/flac",
+	".weba": "audio/webm",
+	".wma":  "audio/x-ms-wma",
+}
+
 func contentTypeForFile(name string, data []byte) string {
+	extension := strings.ToLower(filepath.Ext(name))
+	if contentType, ok := explicitFileMimeTypes[extension]; ok {
+		return contentType
+	}
 	byExtension := mime.TypeByExtension(filepath.Ext(name))
 	if byExtension != "" {
 		return byExtension
 	}
-	switch strings.ToLower(filepath.Ext(name)) {
+	switch extension {
 	case ".md", ".markdown":
 		return "text/markdown; charset=utf-8"
 	}

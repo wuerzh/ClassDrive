@@ -239,4 +239,98 @@ describe("ShareView", () => {
 
     expect(wrapper.text()).toContain("安全码");
   });
+
+  it("hides preview action for unsupported single file shares", async () => {
+    vi.spyOn(api, "shareInfo").mockResolvedValue({
+      info: {
+        entryId: 350,
+        entryName: "课程讲义.docx",
+        entryKind: "file",
+        permission: "view",
+        requiresAccessCode: false,
+        expiresAt: "",
+        status: "active",
+      },
+    });
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/share/:token", component: ShareView }],
+    });
+    await router.push("/share/tok-docx123");
+    await router.isReady();
+
+    const wrapper = mount(ShareView, {
+      global: {
+        plugins: [createPinia(), router],
+      },
+    });
+
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="share-file-preview"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="share-file-download"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="share-file-preview-unavailable"]').text()).toContain("该文件不支持在线预览");
+  });
+
+  it("renders unsupported files as plain names in shared folders", async () => {
+    vi.spyOn(api, "shareInfo").mockResolvedValue({
+      info: {
+        entryId: 410,
+        entryName: "课程资料",
+        entryKind: "dir",
+        permission: "download",
+        requiresAccessCode: false,
+        expiresAt: "",
+        status: "active",
+      },
+    });
+    vi.spyOn(api, "shareBrowse").mockResolvedValue({
+      path: "",
+      items: [
+        {
+          id: 411,
+          name: "说明.txt",
+          kind: "file",
+          size: 100,
+          mimeType: "text/plain",
+          updatedAt: "2026-06-11T00:00:00Z",
+          previewUrl: "/api/share/tok-dir789/files/411/preview",
+          downloadUrl: "/api/share/tok-dir789/files/411/download",
+          archiveUrl: "",
+        },
+        {
+          id: 412,
+          name: "讲义.docx",
+          kind: "file",
+          size: 200,
+          mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          updatedAt: "2026-06-11T00:00:00Z",
+          previewUrl: "/api/share/tok-dir789/files/412/preview",
+          downloadUrl: "/api/share/tok-dir789/files/412/download",
+          archiveUrl: "",
+        },
+      ],
+    });
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/share/:token", component: ShareView }],
+    });
+    await router.push("/share/tok-dir789");
+    await router.isReady();
+
+    const wrapper = mount(ShareView, {
+      global: {
+        plugins: [createPinia(), router],
+      },
+    });
+
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="share-preview-411"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="share-preview-412"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="share-item-static-412"]').text()).toContain("讲义.docx");
+    expect(wrapper.find('[data-testid="share-download-412"]').exists()).toBe(true);
+  });
 });

@@ -204,7 +204,7 @@
                       进入
                     </button>
                     <button
-                      v-if="item.kind === 'file'"
+                      v-if="item.kind === 'file' && isFilePreviewable(item)"
                       class="text-button"
                       type="button"
                       :data-testid="`student-file-preview-${item.id}`"
@@ -300,7 +300,7 @@
                 进入
               </button>
               <button
-                v-if="item.kind === 'file'"
+                v-if="item.kind === 'file' && isFilePreviewable(item)"
                 class="text-button"
                 type="button"
                 :data-testid="`student-file-preview-${item.id}`"
@@ -356,7 +356,7 @@ import { api, ApiError, describeFileSearchQuery, type FileItem } from "@/api/cli
 import FilePreviewDialog from "@/components/FilePreviewDialog.vue";
 import PaginationControls from "@/components/PaginationControls.vue";
 import StatePanel from "@/components/StatePanel.vue";
-import { getFilePreviewKind } from "@/utils/file-preview";
+import { getFilePreviewKind, isFilePreviewable } from "@/utils/file-preview";
 import { renderMarkdownPreview } from "@/utils/markdown-preview";
 import { uiCopy } from "@/utils/ui-copy";
 

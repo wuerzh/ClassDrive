@@ -92,6 +92,7 @@
           <h2 class="share-view__file-name">{{ shareInfo.entryName }}</h2>
           <div class="share-view__file-actions">
             <a
+              v-if="singleFilePreviewable"
               :href="filePreviewUrl"
               target="_blank"
               class="button button--primary"
@@ -107,6 +108,9 @@
             >
               下载文件
             </a>
+            <p v-if="!singleFilePreviewable" class="muted share-view__file-note" data-testid="share-file-preview-unavailable">
+              {{ canDownload ? "该文件不支持在线预览，可下载后查看。" : "该文件不支持在线预览。" }}
+            </p>
           </div>
         </div>
       </div>
@@ -148,7 +152,7 @@
                   <span>{{ item.name }}</span>
                 </button>
                 <a
-                  v-else
+                  v-else-if="isShareItemPreviewable(item)"
                   :href="item.previewUrl"
                   target="_blank"
                   rel="noopener noreferrer"
@@ -158,6 +162,10 @@
                   <NavIcon name="library" class="share-view__item-icon" />
                   <span>{{ item.name }}</span>
                 </a>
+                <span v-else class="share-view__item-static" :data-testid="`share-item-static-${item.id}`">
+                  <NavIcon name="library" class="share-view__item-icon" />
+                  <span>{{ item.name }}</span>
+                </span>
               </td>
               <td>{{ item.kind === "dir" ? "-" : formatSize(item.size) }}</td>
               <td>{{ formatDate(item.updatedAt) }}</td>
@@ -195,6 +203,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import NavIcon from "@/components/NavIcon.vue";
 import { api, ApiError, shareFilePreviewUrl, shareFileDownloadUrl, type ShareFileItem, type ShareInfo } from "@/api/client";
+import { isFilePreviewable } from "@/utils/file-preview";
 
 const route = useRoute();
 const token = computed(() => String(route.params.token || ""));
@@ -243,6 +252,15 @@ const fileDownloadUrl = computed(() => {
   if (!shareInfo.value || shareInfo.value.entryKind !== "file") return "";
   return shareFileDownloadUrl(token.value, shareInfo.value.entryId);
 });
+
+const singleFilePreviewable = computed(() => {
+  if (!shareInfo.value || shareInfo.value.entryKind !== "file") return false;
+  return isFilePreviewable({ kind: "file", name: shareInfo.value.entryName });
+});
+
+function isShareItemPreviewable(item: ShareFileItem) {
+  return item.kind === "file" && isFilePreviewable({ kind: "file", name: item.name, mimeType: item.mimeType });
+}
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -598,6 +616,12 @@ onMounted(() => {
   border-radius: 12px;
 }
 
+.share-view__file-note {
+  flex: 1 1 100%;
+  margin: 0;
+  text-align: center;
+}
+
 .share-view__directory {
   margin-top: 8px;
 }
@@ -698,6 +722,24 @@ onMounted(() => {
 
 .share-view__item-btn > span,
 .share-view__item-link > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.share-view__item-static {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 0.95rem;
+  font-weight: 600;
+  padding: 0;
+}
+
+.share-view__item-static > span {
   min-width: 0;
   overflow-wrap: anywhere;
   word-break: break-word;

@@ -716,6 +716,15 @@ describe("AssignmentDetailView", () => {
                       downloadUrl: "/api/assignments/9/submissions/files/205/download?classId=2",
                       previewUrl: "",
                     },
+                    {
+                      id: 206,
+                      name: "说明.docx",
+                      path: "/12/20260001-张小明/说明.docx",
+                      kind: "file",
+                      size: 2048,
+                      downloadUrl: "/api/assignments/9/submissions/files/206/download?classId=2",
+                      previewUrl: "/api/assignments/9/submissions/files/206/preview?classId=2",
+                    },
                   ],
                 },
               ],
@@ -879,6 +888,10 @@ describe("AssignmentDetailView", () => {
     await wrapper.get('[data-testid="assignment-submission-files-view-list"]').trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-testid="assignment-submission-file-list"]').text()).toContain("one.txt");
+    expect(wrapper.get('[data-testid="assignment-submission-file-preview-203"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="assignment-submission-file-list"]').text()).toContain("说明.docx");
+    expect(wrapper.find('[data-testid="assignment-submission-file-preview-206"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="assignment-submission-download-206"]').exists()).toBe(true);
     await wrapper.get('[data-testid="assignment-submission-files-view-grid"]').trigger("click");
     await wrapper.get('[data-testid="assignment-submission-files-grid-size-large"]').trigger("click");
     await flushPromises();

@@ -6,7 +6,7 @@
 
 ## 技术栈
 
-- **后端**: Go 1.21+, SQLite3
+- **后端**: Go 1.26.x, SQLite3（发布构建必须使用 Go 1.26.x；Go 1.27+ 会把 Windows 可执行文件的 PE 最低系统版本设为 10.0，导致生成的 exe 无法在 Windows Server 2012 上启动）
 - **前端**: Vue 3, TypeScript, Pinia, Vue Router
 - **测试**: Go testing, Vitest
 - **安全**: bcrypt, HttpOnly Cookie

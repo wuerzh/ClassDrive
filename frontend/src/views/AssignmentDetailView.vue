@@ -1192,7 +1192,7 @@ const activeSubmissionFileRows = computed(() => (
 const activeSubmissionPreviewFiles = computed(() => (
   activeSubmissionFileRows.value
     .map((row) => row.item)
-    .filter((item) => item.kind === "file")
+    .filter((item) => canPreviewSubmissionItem(item))
 ));
 
 const submissionPreviewIndex = computed(() => (
@@ -1460,7 +1460,7 @@ function openSubmissionDrawer(submissionID: number) {
 }
 
 function canPreviewSubmissionItem(item: AssignmentAttachmentItem) {
-  return item.kind === "file";
+  return item.kind === "file" && getFilePreviewKind(item) !== "external" && Boolean(previewSourceUrl(item));
 }
 
 async function markSubmissionReviewedOnOpen(submissionID: number) {

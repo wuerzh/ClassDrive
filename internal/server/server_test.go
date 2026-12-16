@@ -7230,6 +7230,102 @@ func TestFileUploadWritesAndReturnsMimeType(t *testing.T) {
 	}
 }
 
+func TestContentTypeForFileExplicitMediaTypes(t *testing.T) {
+	t.Parallel()
+
+	expected := map[string]string{
+		".mp4":  "video/mp4",
+		".m4v":  "video/mp4",
+		".webm": "video/webm",
+		".ogv":  "video/ogg",
+		".mov":  "video/quicktime",
+		".avi":  "video/x-msvideo",
+		".mkv":  "video/x-matroska",
+		".wmv":  "video/x-ms-wmv",
+		".3gp":  "video/3gpp",
+		".flv":  "video/x-flv",
+		".mpeg": "video/mpeg",
+		".mpg":  "video/mpeg",
+		".mp3":  "audio/mpeg",
+		".m4a":  "audio/mp4",
+		".aac":  "audio/aac",
+		".wav":  "audio/wav",
+		".ogg":  "audio/ogg",
+		".oga":  "audio/ogg",
+		".opus": "audio/ogg",
+		".flac": "audio/flac",
+		".weba": "audio/webm",
+		".wma":  "audio/x-ms-wma",
+	}
+	if len(explicitFileMimeTypes) != len(expected) {
+		t.Fatalf("explicitFileMimeTypes size = %d, want %d", len(explicitFileMimeTypes), len(expected))
+	}
+	for extension, want := range expected {
+		if got := explicitFileMimeTypes[extension]; got != want {
+			t.Fatalf("explicitFileMimeTypes[%q] = %q, want %q", extension, got, want)
+		}
+		if got := contentTypeForFile("课堂媒体"+extension, []byte("non-media fallback payload")); got != want {
+			t.Fatalf("contentTypeForFile(%q) = %q, want %q", "课堂媒体"+extension, got, want)
+		}
+	}
+	if got := contentTypeForFile("课堂录像.MP4", []byte("non-media fallback payload")); got != "video/mp4" {
+		t.Fatalf("contentTypeForFile uppercase MP4 = %q, want video/mp4", got)
+	}
+	if got := contentTypeForFile("音频.MP3", []byte("non-media fallback payload")); got != "audio/mpeg" {
+		t.Fatalf("contentTypeForFile uppercase MP3 = %q, want audio/mpeg", got)
+	}
+}
+
+func TestPreviewServesMediaTypeFromExtensionEvenWhenStoredMimeIsGeneric(t *testing.T) {
+	t.Parallel()
+
+	_, app := newTestServer(t)
+	cookie := loginAndGetCookie(t, app)
+	body := []byte("0123456789abcdef")
+	entry, err := app.createFile("library", nil, "/", "课堂录像.mp4", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("create media file: %v", err)
+	}
+	if _, err := app.db.Exec(`update file_entries set mime_type = ? where id = ?`, "application/octet-stream", entry.ID); err != nil {
+		t.Fatalf("downgrade media mime type: %v", err)
+	}
+
+	previewRecorder := httptest.NewRecorder()
+	previewRequest := httptest.NewRequest(http.MethodGet, "/api/files/"+itoa(entry.ID)+"/preview", nil)
+	previewRequest.AddCookie(cookie)
+	app.ServeHTTP(previewRecorder, previewRequest)
+	if previewRecorder.Code != http.StatusOK {
+		t.Fatalf("expected preview 200, got %d: %s", previewRecorder.Code, previewRecorder.Body.String())
+	}
+	if got := previewRecorder.Header().Get("Content-Type"); got != "video/mp4" {
+		t.Fatalf("expected preview content type video/mp4, got %q", got)
+	}
+	if got := previewRecorder.Header().Get("Content-Disposition"); got != "inline" {
+		t.Fatalf("expected inline preview disposition, got %q", got)
+	}
+	if previewRecorder.Body.String() != string(body) {
+		t.Fatalf("expected preview body %q, got %q", string(body), previewRecorder.Body.String())
+	}
+
+	rangeRecorder := httptest.NewRecorder()
+	rangeRequest := httptest.NewRequest(http.MethodGet, "/api/files/"+itoa(entry.ID)+"/preview", nil)
+	rangeRequest.Header.Set("Range", "bytes=0-3")
+	rangeRequest.AddCookie(cookie)
+	app.ServeHTTP(rangeRecorder, rangeRequest)
+	if rangeRecorder.Code != http.StatusPartialContent {
+		t.Fatalf("expected ranged preview 206, got %d: %s", rangeRecorder.Code, rangeRecorder.Body.String())
+	}
+	if got := rangeRecorder.Header().Get("Content-Type"); got != "video/mp4" {
+		t.Fatalf("expected ranged preview content type video/mp4, got %q", got)
+	}
+	if got := rangeRecorder.Header().Get("Content-Range"); got != "bytes 0-3/16" {
+		t.Fatalf("expected content range bytes 0-3/16, got %q", got)
+	}
+	if rangeRecorder.Body.String() != "0123" {
+		t.Fatalf("expected ranged preview body 0123, got %q", rangeRecorder.Body.String())
+	}
+}
+
 func TestTeacherTextFileContentReadAndSave(t *testing.T) {
 	t.Parallel()
 

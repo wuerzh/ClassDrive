@@ -286,7 +286,7 @@
           <td>{{ formatFileSize(item.size) }}</td>
           <td class="files-table__actions">
             <div class="files-entry-actions__primary" :data-testid="`row-primary-actions-${item.id}`">
-              <button class="text-button" type="button" :data-testid="`preview-entry-${item.id}`" @click.stop="preview(item)">{{ item.kind === "dir" ? "进入" : "预览" }}</button>
+              <button v-if="item.kind === 'dir' || isFilePreviewable(item)" class="text-button" type="button" :data-testid="`preview-entry-${item.id}`" @click.stop="preview(item)">{{ item.kind === "dir" ? "进入" : "预览" }}</button>
               <button v-if="canEditFile(item)" class="text-button" type="button" :data-testid="`edit-entry-${item.id}`" @click.stop="openEditor(item)">编辑</button>
               <a
                 v-if="item.kind === 'dir' && item.archiveUrl"
@@ -402,7 +402,7 @@
 
         <div class="files-grid__actions">
           <div class="files-entry-actions__primary" :data-testid="`card-primary-actions-${item.id}`">
-            <button class="text-button" type="button" :data-testid="`preview-entry-${item.id}`" @click.stop="preview(item)">{{ item.kind === "dir" ? "进入" : "预览" }}</button>
+            <button v-if="item.kind === 'dir' || isFilePreviewable(item)" class="text-button" type="button" :data-testid="`preview-entry-${item.id}`" @click.stop="preview(item)">{{ item.kind === "dir" ? "进入" : "预览" }}</button>
             <button v-if="canEditFile(item)" class="text-button" type="button" :data-testid="`edit-entry-${item.id}`" @click.stop="openEditor(item)">编辑</button>
             <a
               v-if="item.kind === 'dir' && item.archiveUrl"
@@ -763,7 +763,7 @@ import { useFocusTrap } from "@/composables/useFocusTrap";
 import { useRecentCopyTargetsStore, type RecentCopyTarget } from "@/stores/recent-copy-targets";
 import { useToastStore } from "@/stores/toast";
 import { useUploadStore } from "@/stores/upload";
-import { canEditTextFile, getFilePreviewKind } from "@/utils/file-preview";
+import { canEditTextFile, getFilePreviewKind, isFilePreviewable } from "@/utils/file-preview";
 import { renderMarkdownPreview } from "@/utils/markdown-preview";
 import { uiCopy, uploadSuccessMessage } from "@/utils/ui-copy";
 import { collectDroppedUploadItems } from "@/utils/upload-drop";
@@ -2430,10 +2430,6 @@ async function preview(item: FileItem) {
     }
     const requestToken = ++previewRequestToken;
     const nextPreviewKind = getFilePreviewKind(item);
-    if (nextPreviewKind === "external") {
-      window.open(item.previewUrl, "_blank", "noopener");
-      return;
-    }
 
     previewItem.value = item;
     previewTextContent.value = "";

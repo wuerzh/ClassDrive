@@ -72,8 +72,34 @@
           :src="item.previewUrl"
           title="PDF 预览"
         ></iframe>
-        <audio v-else-if="kind === 'audio'" class="preview-dialog__media" data-testid="file-preview-audio" controls :src="item.previewUrl"></audio>
-        <video v-else-if="kind === 'video'" class="preview-dialog__media preview-dialog__video" data-testid="file-preview-video" controls :src="item.previewUrl"></video>
+        <audio
+          v-else-if="kind === 'audio' && !mediaPlaybackFailed"
+          class="preview-dialog__media"
+          data-testid="file-preview-audio"
+          controls
+          preload="metadata"
+          :src="item.previewUrl"
+          @error="mediaPlaybackFailed = true"
+          @loadeddata="mediaPlaybackFailed = false"
+        ></audio>
+        <video
+          v-else-if="kind === 'video' && !mediaPlaybackFailed"
+          class="preview-dialog__media preview-dialog__video"
+          data-testid="file-preview-video"
+          controls
+          preload="metadata"
+          :src="item.previewUrl"
+          @error="mediaPlaybackFailed = true"
+          @loadeddata="mediaPlaybackFailed = false"
+        ></video>
+        <div
+          v-else-if="(kind === 'audio' || kind === 'video') && mediaPlaybackFailed"
+          class="preview-dialog__unsupported"
+          data-testid="file-preview-media-error"
+        >
+          <p>{{ kind === 'video' ? '当前浏览器无法加载或播放该视频（可能是格式或编码不受支持，或网络、权限异常），可下载后使用本地播放器查看。' : '当前浏览器无法加载或播放该音频（可能是格式或编码不受支持，或网络、权限异常），可下载后使用本地播放器查看。' }}</p>
+          <a class="button button--primary" :href="item.downloadUrl" target="_blank" rel="noopener noreferrer">下载文件</a>
+        </div>
         <pre v-else-if="kind === 'text'" class="preview-dialog__text" data-testid="file-preview-text">{{ textContent }}</pre>
         <div v-else-if="kind === 'html'" class="preview-dialog__html-shell" data-testid="file-preview-html">
           <p class="preview-dialog__sandbox-hint">沙箱预览：网页脚本在受限环境中运行，无法访问本系统数据。</p>
@@ -135,6 +161,7 @@ const emit = defineEmits<{
 
 const dialogBackdropRef = ref<HTMLElement | null>(null);
 const isMaximized = ref(false);
+const mediaPlaybackFailed = ref(false);
 
 const isOpen = computed(() => props.item !== null);
 
@@ -147,9 +174,17 @@ function toggleMaximized(): void {
 watch(
   () => props.item,
   (nextItem) => {
+    mediaPlaybackFailed.value = false;
     if (!nextItem) {
       isMaximized.value = false;
     }
+  }
+);
+
+watch(
+  () => [props.kind, props.item?.previewUrl],
+  () => {
+    mediaPlaybackFailed.value = false;
   }
 );
 </script>

@@ -45,6 +45,36 @@ const pdfExtensions = new Set([
   ".pdf",
 ]);
 
+// 与后端 explicitFileMimeTypes 保持一致的常见音视频扩展名列表
+const audioExtensions = new Set([
+  ".aac",
+  ".flac",
+  ".m4a",
+  ".mp3",
+  ".oga",
+  ".ogg",
+  ".opus",
+  ".wav",
+  ".weba",
+  ".wma",
+]);
+
+// 与后端 explicitFileMimeTypes 保持一致的常见音视频扩展名列表
+const videoExtensions = new Set([
+  ".3gp",
+  ".avi",
+  ".flv",
+  ".m4v",
+  ".mkv",
+  ".mov",
+  ".mp4",
+  ".mpeg",
+  ".mpg",
+  ".ogv",
+  ".webm",
+  ".wmv",
+]);
+
 const editableTextExtensions = new Set([
   ".txt",
   ".md",
@@ -81,17 +111,19 @@ export function getFilePreviewKind(item: Pick<FileItem, "kind" | "name"> & { mim
   }
 
   const mimeType = normalizeMimeType(item.mimeType);
+  const extension = extensionOf(item.name);
   if (mimeType.startsWith("image/")) {
     return "image";
   }
   if (mimeType === "application/pdf") {
     return "pdf";
   }
+  // 音视频扩展名优先于冲突的 audio/*、video/* MIME，与后端预览按扩展名返回 Content-Type 保持一致
   if (mimeType.startsWith("audio/")) {
-    return "audio";
+    return videoExtensions.has(extension) ? "video" : "audio";
   }
   if (mimeType.startsWith("video/")) {
-    return "video";
+    return audioExtensions.has(extension) ? "audio" : "video";
   }
   if (mimeType === "text/html") {
     return "html";
@@ -101,7 +133,6 @@ export function getFilePreviewKind(item: Pick<FileItem, "kind" | "name"> & { mim
   }
 
   // 扩展名优先于通用 text/* MIME：上传端可能把 Markdown/HTML 识别为 text/plain
-  const extension = extensionOf(item.name);
   if (htmlExtensions.has(extension)) {
     return "html";
   }
@@ -113,6 +144,12 @@ export function getFilePreviewKind(item: Pick<FileItem, "kind" | "name"> & { mim
   }
   if (pdfExtensions.has(extension)) {
     return "pdf";
+  }
+  if (videoExtensions.has(extension)) {
+    return "video";
+  }
+  if (audioExtensions.has(extension)) {
+    return "audio";
   }
 
   if (
@@ -128,6 +165,10 @@ export function getFilePreviewKind(item: Pick<FileItem, "kind" | "name"> & { mim
     return "text";
   }
   return "external";
+}
+
+export function isFilePreviewable(item: Pick<FileItem, "kind" | "name"> & { mimeType?: string }) {
+  return getFilePreviewKind(item) !== "external";
 }
 
 export function canEditTextFile(item: Pick<FileItem, "kind" | "name"> & { mimeType?: string }) {

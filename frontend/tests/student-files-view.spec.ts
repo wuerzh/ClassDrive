@@ -153,9 +153,12 @@ describe("StudentFilesView", () => {
     expect(wrapper.get('[data-testid="file-preview-dialog"]').text()).toContain("通知.txt");
     expect(wrapper.get('[data-testid="file-preview-text"]').text()).toContain("课堂通知内容");
     await wrapper.get('[data-testid="file-preview-close"]').trigger("click");
-    await wrapper.get('[data-testid="student-file-preview-103"]').trigger("click");
+    expect(wrapper.find('[data-testid="student-file-preview-103"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="student-file-download-103"]').attributes("href")).toBe("/api/student/files/103/download");
+    await wrapper.get('[data-testid="student-file-open-103"]').trigger("click");
     expect(wrapper.get('[data-testid="file-preview-dialog"]').text()).toContain("讲义.docx");
     expect(wrapper.get('[data-testid="file-preview-external"]').text()).toContain("该文件不支持预览");
+    await wrapper.get('[data-testid="file-preview-close"]').trigger("click");
     expect(wrapper.get('[data-testid="student-file-download-101"]').attributes("href")).toBe("/api/student/files/101/download");
     expect(wrapper.get('[data-testid="student-file-enter-102"]').text()).toContain("进入");
     const folderDownload = wrapper.get('[data-testid="student-file-download-102"]');

@@ -3408,7 +3408,7 @@ describe("FilesView", () => {
     expect(wrapper.get('[data-testid="file-preview-image"]').attributes("src")).toBe("/api/files/903/preview");
   });
 
-  it("falls back to a new tab for unsupported preview types", async () => {
+  it("hides the preview action for unsupported files and opens a download fallback dialog instead of a new tab", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       okJson({
         space: "library",
@@ -3447,10 +3447,21 @@ describe("FilesView", () => {
     });
 
     await flushPromises();
-    await wrapper.get('[data-testid="preview-entry-904"]').trigger("click");
+    expect(wrapper.find('[data-testid="preview-entry-904"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="download-entry-904"]').attributes("href")).toBe("/api/files/904/download");
 
-    expect(openMock).toHaveBeenCalledWith("/api/files/904/preview", "_blank", "noopener");
-    expect(wrapper.find('[data-testid="file-preview-dialog"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="files-view-list"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="preview-entry-904"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="download-entry-904"]').attributes("href")).toBe("/api/files/904/download");
+
+    await wrapper.get('[data-item-id="904"]').trigger("click");
+    await flushPromises();
+
+    expect(openMock).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="file-preview-dialog"]').text()).toContain("归档包.zip");
+    expect(wrapper.get('[data-testid="file-preview-external"]').text()).toContain("该文件不支持预览");
+    expect(wrapper.get('[data-testid="file-preview-external"]').get("a").attributes("href")).toBe("/api/files/904/download");
   });
 
   it("opens a text editor for supported files and saves changes", async () => {
